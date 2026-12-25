@@ -1,5 +1,11 @@
 # Hazeberry Keyboard
 
+> [!WARNING]
+> **Experimentell, nicht fertig.** Das ist ein privates Projekt zum Ausprobieren. Es wurde
+> **nicht unabhängig auf Sicherheit geprüft** und kann Fehler enthalten. Eine Tastatur
+> verarbeitet alles, was du damit tippst. Nutze sie deshalb nicht für Passwörter, Bankdaten oder
+> andere vertrauliche Eingaben. Nutzung auf eigene Gefahr.
+
 Eine kleine Android-Tastatur, die **in langen KI-Chats** (Claude, ChatGPT, Mistral, ...)
 automatisch eine Signatur vor deine Nachricht setzt, zum Beispiel Ziel, Regeln und aktuellen
 Stand eines Projekts. So verliert das Modell den Faden nicht.
