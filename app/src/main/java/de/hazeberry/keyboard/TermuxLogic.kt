@@ -137,8 +137,8 @@ object TermuxLogic {
         # Aktionen: Text kommt über stdin, Ergebnis über stdout. Name der Datei = Name der Aktion.
         [ -e ~/.tastatur/aktionen/standard ] || cat > ~/.tastatur/aktionen/standard <<'SKRIPT'
         # Standard-Aktion (Tippen auf ▶): Leerzeichen am Zeilenende und doppelte Leerzeichen
-        # entfernen, mehrere Leerzeilen zu einer zusammenfassen.
-        sed -e 's/[[:space:]]*$//' -e 's/  */ /g' | cat -s
+        # entfernen, mehrere Leerzeilen zu einer zusammenfassen. Einrückungen bleiben.
+        sed -E -e 's/[[:space:]]+$//' -e 's/([^[:space:]])  +/\1 /g' | cat -s
         SKRIPT
 
         [ -e ~/.tastatur/aktionen/grossbuchstaben ] || cat > ~/.tastatur/aktionen/grossbuchstaben <<'SKRIPT'
