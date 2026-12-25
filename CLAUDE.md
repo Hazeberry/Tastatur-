@@ -22,8 +22,9 @@ gradle testDebugUnitTest --tests '*MoreFormatsTest.encrypted7z'    # ein Test
 gradle lintDebug                          # Bericht: app/build/reports/lint-results-debug.txt
 ```
 
-CI (`.github/workflows/build.yml`) führt bei jedem Push/PR erst die Tests, dann `assembleDebug`
-aus; ein Tag `v*` hängt die APK an ein Release. Es gibt nur Debug-APKs (Debug-Schlüssel).
+CI (`.github/workflows/build.yml`) führt bei Push auf `main`, bei Pull Requests, bei Tags `v*` und
+per Hand erst die Tests, dann `assembleDebug` aus, bei Push auf andere Branches nicht. Ein Tag `v*`
+hängt die APK an ein Release. Es gibt nur Debug-APKs (Debug-Schlüssel).
 Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central.
 
 ## Architektur
