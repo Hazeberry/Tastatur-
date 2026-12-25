@@ -34,21 +34,40 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
   `onUpdateSelection`). Alles Getippte läuft über `type()`, das bei leerem Feld eine fällige
   Signatur voranstellt; Passwortfelder (`isSensitiveField`) sind überall ausgenommen.
 - `SignatureStore`: alle Einstellungen in SharedPreferences. `TaskerReceiver`: Broadcast-API,
-  Signatur ändern nur mit Token. `SettingsActivity`: Einrichtung, UI ebenfalls programmatisch.
+  Signatur ändern nur mit Token. `SettingsActivity`: Einrichtung, UI ebenfalls programmatisch;
+  speichert beim Verlassen alle Felder, die Signatur aber nur, wenn sie dort geändert wurde
+  (sonst ginge eine verloren, die Tasker inzwischen gesetzt hat).
 
 ### Datei-Taste 📁 (Ablauf über mehrere Dateien)
 1. `KeyboardService.openFilePicker` startet `FilePickerActivity` (durchsichtig, eigener Task) und
-   gibt `packageName` und `contentMimeTypes` des aktuellen Eingabefelds als Extras mit.
+   gibt `packageName` und `contentMimeTypes` des aktuellen Eingabefelds als Extras mit. Ist noch
+   ein Dateidialog offen, holt Android nur den nach vorn, ohne die neuen Extras. Gehört er zu einer
+   anderen App (`isOpenFor`), wird er deshalb per `FLAG_ACTIVITY_CLEAR_TASK` ersetzt.
 2. `FilePickerActivity` öffnet das Storage Access Framework (keine Speicher-Berechtigung) und
-   verarbeitet die Auswahl in **einem Hintergrund-Thread**. Rückfragen (Text oder Anhang,
-   Archiv-Auswahl, Passwort) laufen über `ask { answer -> Dialog }`: zeigt den Dialog auf dem
-   Main-Thread und blockiert den Worker per `CountDownLatch`. Abbruch -> `CancelledException`.
-3. Ergebnis geht an `FileBridge` (Singleton im selben Prozess, nur im Speicher, verfällt nach
+   verarbeitet die Auswahl in **einem Hintergrund-Thread**, mit Zwischendateien in einem eigenen
+   Ordner je Aufruf (`workDir`). Rückfragen (Text oder Anhang, Archiv-Auswahl, Passwort) laufen
+   über `ask { answer -> Dialog }`: zeigt den Dialog auf dem Main-Thread und blockiert den Worker
+   per `CountDownLatch`. Abbruch -> `CancelledException`.
+3. Der Text wird in `FilePickerActivity.deliver` zusammengesetzt (`FileCompose.build`:
+   `[Datei: name]`-Blöcke, Trennlinie, Abfrage; Abfrage-Vorlagen kommen aus
+   `SignatureStore.queryTemplates`, ein Textformat mit `=== Name`-Zeilen, damit Markdown in den
+   Abfragen erlaubt bleibt). Standard ist `showPreview` (Abfrage wählen, Dateien abwählen,
+   "Einfügen" oder "In Zwischenablage"); ohne Vorschau (`filePreview = false`) wird sofort mit
+   `lastQuery` eingefügt. Erst "Einfügen" legt den Text in die `FileBridge`, und erst dann wird
+   `lastQuery` gespeichert. Die Signatur kommt danach automatisch davor, weil das Einfügen über
+   `type()` läuft.
+   - Lassen sich Dateien abwählen (`canDeselect`), wird jede bis zur Höchstlänge gelesen. Verteilt
+     wird erst in `FileCompose.fit`, damit eine abgewählte Datei Platz schafft. Die Hinweise auf
+     Gekürztes und Fehlendes entstehen in `FileCompose.notes` aus den `Part`s.
+   - Dialoge der Activity: Views immer mit `builder.context` bauen (die Activity selbst ist dunkel
+     und durchsichtig), `showUntilAnswered()` statt `show()` (sonst verwirft ein Tipp daneben
+     alles) und höchstens zwei Knöpfe (drei brechen auf kleinen Handys um und verschwinden).
+4. Ergebnis geht an `FileBridge` (Singleton im selben Prozess, nur im Speicher, verfällt nach
    3 Minuten, gilt nur für das Ziel-Paket).
-4. `KeyboardService.onStartInput` -> `insertPendingFile`: Text per `type()` (Signatur greift),
+5. `KeyboardService.onStartInput` -> `insertPendingFile`: Text per `type()` (Signatur greift),
    Anhänge per `commitContent` nur, wenn das Feld den MIME-Typ annimmt.
    Alternativ "Teilen" direkt an die Ziel-App (`<queries>` im Manifest für die Sichtbarkeit).
-5. Anhänge liegen als Kopie im Cache und werden über `AttachmentProvider` bereitgestellt
+6. Anhänge liegen als Kopie im Cache und werden über `AttachmentProvider` bereitgestellt
    (nicht exportiert, `grantUriPermissions`, Pfadprüfung, Aufräumen nach 24 h).
 
 ### Termux-Anbindung (Taste ▶, Kürzel `;;name`)
@@ -74,7 +93,7 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
 - `detect()` bestimmt die Dateiart aus Name/MIME **und** Magic Bytes (`sniff`); der Inhalt
   gewinnt, außer bei ZIP-basierten Formaten mit passender Endung. Dann `readFile` -> Dispatch.
 - Ergebnis ist immer ein `Part` (Text oder `problem`, plus `needsPassword`/`wrongPassword`,
-  `ocr`, `children` bei Archiven). Fehler werden als `ReadProblem` mit deutscher, direkt
+  `ocr`, `missing` für Lücken trotz Text, `children` bei Archiven). Fehler werden als `ReadProblem` mit deutscher, direkt
   anzeigbarer Meldung geworfen; `PasswordRequired` löst in der Activity den Passwort-Dialog aus;
   `CancelledException` muss immer durchgereicht werden (nie in Generic-Catches schlucken).
 - Konvention für Längen: Leser bekommen `maxChars + 1`; `finish()` kürzt und setzt `truncated`.
@@ -97,7 +116,7 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
 - Die App hat **keine INTERNET-Berechtigung**; das ist ein Kernversprechen (README) und soll so bleiben.
 
 ## Tests
-- JVM-Tests: `DocumentReaderTest`, `MoreFormatsTest`, `PdfBoxTest`. Echte Beispieldateien in
+- JVM-Tests: `DocumentReaderTest`, `MoreFormatsTest`, `PdfBoxTest`, `FileComposeTest`. Echte Beispieldateien in
   `app/src/test/resources/samples/` (Herkunft und Passwörter siehe README dort); alles andere
   (ZIP, 7z, tar, verschlüsselte ZIPs, RTF, EPUB) erzeugen die Tests selbst.
 - PDFBox braucht außerhalb von Android seine Schriftdaten auf dem Klassenpfad: die Gradle-Aufgabe
@@ -105,9 +124,12 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
   den Assets.
 - Robolectric (`AndroidFlowTest`, SDK 34 per `robolectric.properties`): Activity-Abläufe mit
   `EXTRA_NO_PICKER` + `start(uris)`, Fake-OCR über `FilePickerActivity.ocrEngine`, Meldungen über
-  `lastToast`/`lastSummary`; Tastatur-Tests setzen `mStartedInputConnection`/`mInputEditorInfo`
+  `lastToast`/`lastSummary`; Dialoginhalte der Vorschau werden über View-Tags gefunden
+  (`query:<Name>`, `file:<n>`, `preview`, `counter`, `notes`, `copy`), Kontrast und Sichtbarkeit der
+  Knöpfe werden gemessen (Abschnitt "Aussehen"); Tastatur-Tests setzen `mStartedInputConnection`/`mInputEditorInfo`
   per Reflection und nutzen eine Proxy-`InputConnection`. Braucht `--add-opens java.base/java.io`
   (in `build.gradle.kts` gesetzt).
+- `SettingsActivityTest` (Robolectric): Abfragen bearbeiten, Rückfragen, was gespeichert wird.
 - Termux: `TermuxLogicTest` führt das echte `SETUP_SCRIPT` mit bash in einem Temp-Home aus und
   ruft die Beispielaktionen und Kürzel auf (wird ohne bash übersprungen). `TermuxAndroidTest`
   ersetzt Termux über `KeyboardService.testTermux` und simuliert das Eingabefeld mit einer

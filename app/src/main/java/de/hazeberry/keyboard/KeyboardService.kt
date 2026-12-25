@@ -504,13 +504,17 @@ class KeyboardService : InputMethodService() {
     }
 
     /** Öffnet den Dateidialog. Das Ergebnis kommt über [FileBridge] zurück (siehe unten). */
-    private fun openFilePicker() {
+    internal fun openFilePicker() {
+        val target = currentInputEditorInfo?.packageName
         val intent = Intent(this, FilePickerActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             // Nur in diese App wird der Dateiinhalt später eingefügt.
-            .putExtra(FilePickerActivity.EXTRA_PACKAGE, currentInputEditorInfo?.packageName)
+            .putExtra(FilePickerActivity.EXTRA_PACKAGE, target)
             // Welche Dateitypen das Eingabefeld als Anhang annimmt (oft keine).
             .putExtra(FilePickerActivity.EXTRA_MIME_TYPES, currentInputEditorInfo?.contentMimeTypes ?: emptyArray<String>())
+        // Ist noch ein Dateidialog offen, holt Android nur den nach vorn. Für dieselbe App ist das gut
+        // (eine Texterkennung läuft weiter), aus einer anderen App ginge die Datei an die falsche.
+        if (!FilePickerActivity.isOpenFor(target)) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
         try {
             startActivity(intent)
         } catch (e: Exception) {

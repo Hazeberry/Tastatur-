@@ -39,6 +39,8 @@ data class Part(
     val wrongPassword: Boolean = false,
     /** Text stammt (teilweise) aus der Texterkennung. */
     val ocr: Boolean = false,
+    /** Was trotz Text fehlt, wenn der Grund nicht die Zeichengrenze ist ([truncated]). */
+    val missing: String? = null,
     /** Bei Archiven: die einzelnen Dateien, für die Zusammenfassung. */
     val children: List<Part> = emptyList()
 )
@@ -99,6 +101,11 @@ class DocumentReader(
     private val ocr: OcrEngine? = null,
     private val progress: Progress = Progress.NONE
 ) {
+    /**
+     * Keine Texterkennung mehr: Die Höchstlänge ist schon erreicht, und sie dauert lange. Dateien
+     * mit echtem Text werden weiter gelesen, damit man sie statt der früheren wählen kann.
+     */
+    var skipOcr = false
 
     // ================================================================== Dateiart
 
@@ -272,9 +279,11 @@ class DocumentReader(
                 FileKind.EPUB -> finish(name, ZipFile(file).use { epubText(it, maxChars + 1) }, maxChars, false, "Das E-Book enthält keinen Text.")
                 FileKind.ARCHIVE -> {
                     if (depth >= 2) return Part(name, null, problem = "Archiv in Archiv in Archiv wird nicht geöffnet.")
-                    val all = listArchive(file, name, password).filter { it.preselected }.map { it.path }.toSet()
-                    if (all.isEmpty()) return Part(name, null, problem = "Im Archiv ist keine lesbare Datei.")
-                    combine(name, readArchive(file, name, all, maxChars, password, depth))
+                    val (all, rest) = listArchive(file, name, password).partition { it.preselected }
+                    val leftOut = leftOut(rest, depth)
+                    if (all.isEmpty()) return Part(name, null, problem = leftOut ?: REASON_EMPTY_ARCHIVE)
+                    combine(name, readArchive(file, name, all.map { it.path }.toSet(), maxChars, password, depth))
+                        .copy(missing = leftOut)
                 }
                 FileKind.COMPRESSED -> decompressed(file, name, maxChars, password, depth)
             }
@@ -310,7 +319,7 @@ class DocumentReader(
         val scanned = texts.indices.filter { i -> texts[i].count { !it.isWhitespace() } < MIN_PAGE_CHARS }
         var ocrUsed = false
         var ocrSkipped = 0
-        if (scanned.isNotEmpty() && ocr != null) {
+        if (scanned.isNotEmpty() && ocr != null && !skipOcr) {
             val todo = scanned.take(MAX_OCR_PAGES)
             ocrSkipped = scanned.size - todo.size
             var total = texts.sumOf { it.length }
@@ -324,16 +333,26 @@ class DocumentReader(
             }
         }
         val raw = texts.joinToString("\n\n") { it.trim() }.replace(Regex("\n{3,}"), "\n\n")
-        val empty = if (ocr != null) {
-            "Kein Text gefunden, auch die Texterkennung hat nichts erkannt."
-        } else {
-            "Das PDF enthält keinen Text, vermutlich ist es eingescannt."
+        val empty = when {
+            ocr == null -> "Das PDF enthält keinen Text, vermutlich ist es eingescannt."
+            skipOcr -> REASON_OCR_SKIPPED
+            else -> "Kein Text gefunden, auch die Texterkennung hat nichts erkannt."
         }
-        return finish(name, raw, maxChars, ocrSkipped > 0, empty).copy(ocr = ocrUsed)
+        val part = finish(name, raw, maxChars, false, empty)
+        val missing = when {
+            part.text == null || ocr == null || scanned.isEmpty() -> null
+            skipOcr -> "eingescannte Seiten nicht gelesen, die Höchstlänge war schon erreicht"
+            // Bei gekürztem Text hat die Zeichengrenze die Erkennung vorher beendet.
+            ocrSkipped > 0 && !part.truncated ->
+                "nur die ersten $MAX_OCR_PAGES eingescannten Seiten gelesen, $ocrSkipped weitere fehlen"
+            else -> null
+        }
+        return part.copy(ocr = ocrUsed, missing = missing)
     }
 
     private fun imageText(file: File, name: String, maxChars: Int): Part {
         val engine = ocr ?: return Part(name, null, problem = "Bilder enthalten keinen Text, Texterkennung ist nicht verfügbar.")
+        if (skipOcr) return Part(name, null, problem = REASON_OCR_SKIPPED)
         val text = engine.image(file, progress)
         return finish(name, text, maxChars, false, "Auf dem Bild wurde kein Text erkannt.").copy(ocr = true)
     }
@@ -804,6 +823,8 @@ class DocumentReader(
 
     /**
      * Liest die gewählten Einträge, in Archiv-Reihenfolge, bis [maxChars] Zeichen erreicht sind.
+     * Mit [keepAll] gilt die Grenze je Eintrag; verteilt wird dann erst beim Zusammensetzen
+     * ([FileCompose.fit]), wenn feststeht, welche Dateien rein sollen.
      * Wirft [PasswordRequired], wenn ein gewählter Eintrag verschlüsselt ist.
      */
     fun readArchive(
@@ -812,7 +833,8 @@ class DocumentReader(
         selected: Set<String>,
         maxChars: Int,
         password: String? = null,
-        depth: Int = 0
+        depth: Int = 0,
+        keepAll: Boolean = false
     ): List<Part> {
         val parts = ArrayList<Part>()
         var remaining = maxChars
@@ -824,12 +846,13 @@ class DocumentReader(
                 index++
                 if (selected.size > 3) progress.step("Lese ${info.path.substringAfterLast('/')} ($index von ${selected.size}) …")
                 when {
-                    remaining <= 0 ->
-                        parts.add(Part(info.path, null, problem = "Nicht mehr eingefügt, die Höchstlänge ist erreicht."))
+                    remaining <= 0 && !keepAll ->
+                        parts.add(Part(info.path, null, problem = REASON_NO_ROOM))
                     unpacked > MAX_TOTAL_UNPACKED ->
                         parts.add(Part(info.path, null, problem = "Übersprungen, das Archiv ist entpackt zu groß."))
                     else -> {
-                        val part = readEntry(info, stream, remaining, depth) { unpacked += it }
+                        if (keepAll) skipOcr = remaining <= 0
+                        val part = readEntry(info, stream, if (keepAll) maxChars else remaining, depth) { unpacked += it }
                         remaining -= part.text?.length ?: 0
                         parts.add(part)
                     }
@@ -866,11 +889,30 @@ class DocumentReader(
         }
     }
 
+    /** Was nicht mitkommt, wenn ein Archiv ohne Rückfrage gelesen wird ([items]: der Rest). */
+    private fun leftOut(items: List<ArchiveItem>, depth: Int): String? {
+        fun describe(one: String, many: String, list: List<ArchiveItem>): String {
+            val names = list.take(3).joinToString { it.path.substringAfterLast('/') } + if (list.size > 3) " …" else ""
+            return "${if (list.size == 1) one else "${list.size} $many"} ausgelassen ($names)."
+        }
+        val (images, unreadable) = items.partition { it.readable }
+        val sentences = ArrayList<String>()
+        if (images.isNotEmpty()) {
+            // Allein gewählt zeigt ein Archiv die Liste mit den Bildern, ein Archiv im Archiv nie.
+            val how = if (depth == 0) "das Archiv allein auswählen" else "bitte entpacken und einzeln einfügen"
+            sentences.add(describe("1 Bild", "Bilder", images) + " Für die Texterkennung $how.")
+        }
+        if (unreadable.isNotEmpty()) {
+            sentences.add(describe("1 nicht lesbare Datei", "nicht lesbare Dateien", unreadable))
+        }
+        return sentences.joinToString(" ").ifEmpty { null }
+    }
+
     /** Fasst die Teile eines Archivs zu einem Teil zusammen (für Archive in der Mehrfachauswahl). */
     fun combine(name: String, parts: List<Part>): Part {
         val ok = parts.filter { it.text != null }
         if (ok.isEmpty()) {
-            return Part(name, null, problem = "Im Archiv ist keine lesbare Datei.", children = parts)
+            return Part(name, null, problem = REASON_EMPTY_ARCHIVE, children = parts)
         }
         val text = ok.joinToString("\n\n") { "[Datei: ${it.name}]\n${it.text}" }
         return Part(name, text, truncated = parts.any { it.truncated }, ocr = parts.any { it.ocr }, children = parts)
@@ -1002,6 +1044,11 @@ class DocumentReader(
         const val MAX_OCR_PAGES = 40
         /** Seiten mit weniger Zeichen gelten als eingescannt. */
         const val MIN_PAGE_CHARS = 10
+
+        const val REASON_NO_ROOM = "Nicht mehr eingefügt, die Höchstlänge ist erreicht."
+        private const val REASON_EMPTY_ARCHIVE = "Im Archiv ist keine lesbare Datei."
+        private const val REASON_OCR_SKIPPED =
+            "Nicht mehr erkannt, die Höchstlänge ist schon erreicht. Für die Texterkennung bitte einzeln einfügen."
 
         private const val NS_RELATIONSHIPS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
         private const val NS_ODF_TEXT = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"

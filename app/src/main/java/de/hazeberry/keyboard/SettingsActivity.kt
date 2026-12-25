@@ -1,6 +1,7 @@
 package de.hazeberry.keyboard
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
@@ -38,10 +39,16 @@ class SettingsActivity : Activity() {
     private lateinit var counterStatus: TextView
     private lateinit var enabledSwitch: Switch
     private lateinit var signatureField: EditText
+
+    /** Signatur, wie sie zuletzt geladen oder gespeichert wurde, siehe [saveValues]. */
+    private var knownSignature = ""
     private lateinit var messagesField: EditText
     private lateinit var minutesField: EditText
     private lateinit var hapticsSwitch: Switch
     private lateinit var fileHeaderSwitch: Switch
+    private lateinit var filePreviewSwitch: Switch
+    private lateinit var queriesField: EditText
+    private lateinit var lastQueryButton: Button
     private lateinit var termuxSwitch: Switch
     private lateinit var termuxTriggerSwitch: Switch
     private lateinit var termuxActionField: EditText
@@ -57,6 +64,7 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        loadSignature()
         refreshStatus()
     }
 
@@ -73,6 +81,11 @@ class SettingsActivity : Activity() {
         enabledSwitch = Switch(this).apply { text = "Signatur automatisch einfügen" }
         hapticsSwitch = Switch(this).apply { text = "Vibration beim Tippen" }
         fileHeaderSwitch = Switch(this).apply { text = "Dateinamen über den Inhalt setzen" }
+        filePreviewSwitch = Switch(this).apply { text = "Vorschau vor dem Einfügen" }
+        queriesField = input("Abfragen", multiline = true).apply {
+            minLines = 8
+            setHorizontallyScrolling(false)
+        }
         termuxSwitch = Switch(this).apply { text = "Termux-Anbindung (Taste ▶)" }
         termuxTriggerSwitch = Switch(this).apply { text = "Kürzel wie ;;datum (nach der Leertaste)" }
         termuxActionField = input("Standard-Aktion beim Tippen auf ▶ (z. B. standard)")
@@ -98,7 +111,7 @@ class SettingsActivity : Activity() {
         page.addView(enabledSwitch)
         page.addView(signatureField)
         page.addView(button("Beispiel einfügen (GitHub Action)") {
-            signatureField.setText(EXAMPLE_SIGNATURE)
+            replaceText(signatureField, EXAMPLE_SIGNATURE, "Deine Signatur durch das Beispiel ersetzen?")
         })
 
         page.addView(heading("Wann kommt die Signatur?"))
@@ -117,6 +130,7 @@ class SettingsActivity : Activity() {
 
         page.addView(button("Speichern") {
             saveValues()
+            loadSignature()
             refreshStatus()
             Toast.makeText(this, "Gespeichert", Toast.LENGTH_SHORT).show()
         })
@@ -139,6 +153,31 @@ class SettingsActivity : Activity() {
             )
         )
         page.addView(fileHeaderSwitch)
+        page.addView(filePreviewSwitch)
+        page.addView(
+            note(
+                "Mit Vorschau siehst du vor dem Einfügen den fertigen Text, kannst Dateien abwählen " +
+                    "und eine Abfrage anhängen. Dort gibt es auch „In Zwischenablage“, falls " +
+                    "die Tastatur nach der Auswahl nicht von selbst erscheint. Ohne Vorschau wird " +
+                    "sofort eingefügt, mit der vorausgewählten Abfrage (siehe unten)."
+            )
+        )
+
+        page.addView(heading("Abfragen (Vorlagen für Dateien)"))
+        page.addView(
+            note(
+                "Eine Abfrage steht hinter dem Dateiinhalt, getrennt durch eine Linie, und sagt dem " +
+                    "Modell, was es damit tun soll. Jede Vorlage beginnt mit einer Zeile \"=== Name\", " +
+                    "darunter steht ihr Text. Überschriften mit # sind im Text erlaubt."
+            )
+        )
+        page.addView(queriesField)
+        page.addView(button("Neue Abfrage anlegen") { addQuery() })
+        lastQueryButton = button("") { chooseLastQuery() }
+        page.addView(lastQueryButton)
+        page.addView(button("Vorlagen zurücksetzen") {
+            replaceText(queriesField, FileCompose.DEFAULT_TEMPLATES, "Deine Abfragen durch die mitgelieferten ersetzen?")
+        })
 
         page.addView(heading("Termux"))
         page.addView(
@@ -241,29 +280,91 @@ class SettingsActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
+    /** Setzt einen vorgegebenen Text ein. Steht schon etwas Eigenes im Feld, wird vorher gefragt. */
+    private fun replaceText(field: EditText, newText: String, question: String) {
+        fun replace() {
+            field.setText(newText)
+            refreshStatus()
+        }
+        val current = field.text.toString().trim()
+        if (current.isEmpty() || current == newText) return replace()
+        AlertDialog.Builder(this)
+            .setMessage(question)
+            .setPositiveButton("Ersetzen") { _, _ -> replace() }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    // ------------------------------------------------------------------ Abfragen
+
+    private fun queriesInField() = FileCompose.parseTemplates(queriesField.text.toString())
+
+    /** Hängt eine leere Vorlage an und markiert ihren Namen, damit man ihn gleich überschreibt. */
+    private fun addQuery() {
+        val before = queriesField.text.toString().trimEnd()
+        val start = if (before.isEmpty()) "=== " else "$before\n\n=== "
+        val name = "Neue Abfrage"
+        queriesField.setText("$start$name\n")
+        queriesField.requestFocus()
+        queriesField.setSelection(start.length, start.length + name.length)
+    }
+
+    private fun showLastQuery() {
+        val name = FileCompose.find(queriesInField(), store.lastQuery)?.name ?: "keine"
+        lastQueryButton.text = "Vorausgewählte Abfrage: $name"
+    }
+
+    private fun chooseLastQuery() {
+        val names = queriesInField().map { it.name }
+        AlertDialog.Builder(this)
+            .setTitle("Vorausgewählte Abfrage")
+            .setSingleChoiceItems((listOf("Keine Abfrage") + names).toTypedArray(), names.indexOf(store.lastQuery) + 1) { dialog, which ->
+                store.lastQuery = if (which == 0) "" else names[which - 1]
+                showLastQuery()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
     // ------------------------------------------------------------------ Daten
 
     private fun loadValues() {
         enabledSwitch.isChecked = store.enabled
         hapticsSwitch.isChecked = store.haptics
         fileHeaderSwitch.isChecked = store.fileHeader
+        filePreviewSwitch.isChecked = store.filePreview
+        queriesField.setText(store.queryTemplatesText)
         termuxSwitch.isChecked = store.termuxEnabled
         termuxTriggerSwitch.isChecked = store.termuxTriggers
         termuxActionField.setText(store.termuxAction)
-        signatureField.setText(store.signature)
+        loadSignature()
         messagesField.setText(store.messageInterval.toString())
         minutesField.setText(store.minuteInterval.toString())
         tokenField.setText(store.taskerToken)
+    }
+
+    private fun loadSignature() {
+        knownSignature = store.signature.trim()
+        if (signatureField.text.toString().trim() != knownSignature) signatureField.setText(knownSignature)
     }
 
     private fun saveValues() {
         store.enabled = enabledSwitch.isChecked
         store.haptics = hapticsSwitch.isChecked
         store.fileHeader = fileHeaderSwitch.isChecked
+        store.filePreview = filePreviewSwitch.isChecked
+        store.queryTemplatesText = queriesField.text.toString().trim()
         store.termuxEnabled = termuxSwitch.isChecked
         store.termuxTriggers = termuxTriggerSwitch.isChecked
         store.termuxAction = termuxActionField.text.toString().trim().ifEmpty { "standard" }
-        store.signature = signatureField.text.toString().trim()
+        // Nur speichern, wenn sie hier geändert wurde. Tasker kann sie setzen, während diese Seite
+        // offen ist oder im Hintergrund liegt; sonst käme beim Verlassen die alte zurück.
+        val signature = signatureField.text.toString().trim()
+        if (signature != knownSignature) {
+            store.signature = signature
+            knownSignature = signature
+        }
         store.messageInterval = messagesField.text.toString().toIntOrNull() ?: 0
         store.minuteInterval = minutesField.text.toString().toIntOrNull() ?: 0
         store.taskerToken = tokenField.text.toString().trim()
@@ -303,6 +404,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun refreshStatus() {
+        showLastQuery()
         systemStatus.text = when {
             !isEnabledInSystem() -> "Die Tastatur ist noch nicht aktiviert."
             !isSelected() -> "Aktiviert, aber nicht ausgewählt. Wähle sie beim Tippen über das Tastatursymbol."

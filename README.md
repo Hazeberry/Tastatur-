@@ -20,7 +20,8 @@ Excel, Bilder, ZIP ...) direkt in den Chat einfügen oder Dateien anhängen.
   eingescannt), **Word/Excel/PowerPoint** (neu und alt, auch mit Passwort), **LibreOffice**,
   **RTF**, **E-Books**, **Outlook-Mails**, **Google Docs**, **Bilder** (Texterkennung) und
   **Archive** (ZIP, 7z, tar.gz ...), auch mehrere auf einmal. Wo die App es zulässt, auch als
-  **Anhang**
+  **Anhang**. Vorher zeigt eine **Vorschau** den fertigen Text; dort lässt sich eine **Abfrage**
+  anhängen, Dateien abwählen und alles auch **in die Zwischenablage** kopieren
 - Taste **▶** (optional): eigene **Termux-Skripte** auf den markierten Text oder das ganze Feld
   anwenden, Kürzel wie `;;datum` ersetzen lassen
 - Passwortfelder werden nie gezählt und nie mit einer Signatur versehen
@@ -56,11 +57,51 @@ Lokal geht es mit Android Studio (Ordner öffnen) oder mit `gradle assembleDebug
 3. Nimmt die App Dateien an (siehe "Anhänge" unten), fragt die Tastatur, ob der **Text**
    eingefügt oder die **Datei** angehängt werden soll. Sonst geht es direkt mit dem Text weiter.
 4. Bei einem Archiv erscheint eine Liste der enthaltenen Dateien. Lesbare sind angehakt (Bilder
-   nicht, weil die Texterkennung dauert). Abwählen, was nicht rein soll ("Alle an/aus" hilft),
-   dann **Einfügen**.
+   nicht, weil die Texterkennung dauert). Abwählen, was nicht rein soll (die oberste Zeile
+   schaltet alle um), dann **Einfügen**. Wählst du ein Archiv zusammen mit anderen Dateien,
+   entfällt die Liste: Alles Lesbare außer Bildern kommt mit, und die Vorschau nennt, was fehlt.
 5. Ist eine Datei mit Passwort geschützt, fragt die Tastatur danach. Falsches Passwort: noch
    einmal fragen. "Überspringen" lässt die Datei weg. Das Passwort wird nicht gespeichert.
-6. Du kommst zurück in die App, der Text wird eingefügt. Ist die Signatur fällig, steht sie davor.
+6. Es erscheint die **Vorschau** (siehe "Abfragen und Vorschau"): Abfrage wählen, Dateien an-
+   oder abwählen, **Einfügen** oder **In Zwischenablage**.
+7. Du kommst zurück in die App, der Text wird eingefügt. Ist die Signatur fällig, steht sie davor.
+
+### Abfragen und Vorschau
+
+Vor dem Einfügen zeigt die Tastatur den fertigen Text und lässt dich noch eingreifen:
+
+- **Abfrage anhängen:** Eine Abfrage sagt dem Modell, was es mit dem Dateiinhalt tun soll
+  (zusammenfassen, übersetzen, Fragen stellen ...). Sie steht **hinter** dem Inhalt, getrennt durch
+  eine Linie. So empfiehlt es Anthropic für lange Texte mit Claude, und du kannst nach dem Einfügen
+  direkt weitertippen. Mitgeliefert sind *Zusammenfassen*, *Analysieren* und *Fragen finden*. Die
+  zuletzt benutzte Abfrage ist beim nächsten Mal wieder ausgewählt; "Keine Abfrage" fügt nur den
+  Inhalt ein.
+- **Dateien abwählen:** Bei mehreren Dateien (bis 30) gibt es je ein Häkchen mit Zeichenzahl. Sind
+  sie zusammen zu lang, macht eine abgewählte Datei Platz für die anderen.
+- **Fertiger Text:** Anfang des Inhalts, die gewählte Abfrage und die Gesamtlänge.
+- **In Zwischenablage:** kopiert den fertigen Text, statt ihn einzufügen. Praktisch, wenn die
+  Tastatur nach dem Dateidialog nicht von selbst erscheint oder du den Text in einer anderen App
+  brauchst. Dort ins Feld tippen und "Einfügen" wählen.
+- Hinweise zu Dateien, die nicht lesbar waren, oder zu Text aus der Texterkennung stehen in der
+  Vorschau.
+
+Reihenfolge im Chat: **Signatur** (falls fällig), dann **Dateiinhalt**, dann **Abfrage**.
+
+**Eigene Abfragen** schreibst du in den Einstellungen (Abschnitt "Abfragen") in ein Textfeld. Jede
+beginnt mit einer Zeile `=== Name` ("Neue Abfrage anlegen" setzt sie für dich), darunter steht ihr
+Text. Überschriften wie `## Aufgabe` sind im Text erlaubt:
+
+```
+=== Übersetzen
+Übersetze den Text oben ins Englische und behalte die Absätze.
+
+=== Mail-Antwort
+Schreibe eine höfliche Antwort auf die Mail oben. Halte sie kurz.
+```
+
+"Vorlagen zurücksetzen" stellt die mitgelieferten wieder her. Wer die Vorschau nicht mag, schaltet
+sie in den Einstellungen aus; dann wird sofort eingefügt, mit der Abfrage, die dort unter
+"Vorausgewählte Abfrage" steht.
 
 ### Was gelesen wird
 
@@ -129,9 +170,12 @@ gibst, darf genau diese Datei lesen, sonst niemand. Die Kopien werden nach einem
 
 - **Keine Speicher-Berechtigung.** Die App sieht nur die Dateien, die du antippst, und nur in
   diesem Moment. Gelesen wird komplett auf dem Handy. Der Text liegt nur kurz im
-  Arbeitsspeicher, Zwischendateien werden sofort gelöscht.
+  Arbeitsspeicher, Zwischendateien werden sofort gelöscht. Mit **In Zwischenablage** gibst du ihn
+  dagegen an Android weiter: Dort bleibt er länger, andere Tastaturen und die gerade geöffnete App
+  können ihn lesen, und manche Handys führen einen Verlauf.
 - Höchstens **100.000 Zeichen** insgesamt (etwa 40 Buchseiten). Was darüber hinausgeht, wird
-  abgeschnitten, und du siehst, welche Dateien betroffen sind.
+  abgeschnitten, und du siehst, welche Dateien betroffen sind. Für weitere Bilder und eingescannte
+  Seiten startet dann keine Texterkennung mehr.
 - Dateien über 100 MB werden nicht gelesen (bei Textdateien: nur der Anfang). Archive sind gegen
   "ZIP-Bomben" abgesichert (höchstens 40 MB je entpackter Datei, 200 MB insgesamt, 2000 Einträge).
 - Eingefügt wird nur in **die App, aus der du 📁 angetippt hast**, nie in ein Passwortfeld.
@@ -238,6 +282,7 @@ app/src/main/java/de/hazeberry/keyboard/
   PdfText.kt            Text aus PDFs (PDFBox)
   TesseractOcr.kt       Texterkennung für Bilder und eingescannte PDF-Seiten
   AttachmentProvider.kt Dateien für Anhänge bereitstellen
+  FileCompose.kt        Abfrage-Vorlagen und Zusammensetzen von Abfrage + Dateien
   FileBridge.kt         Übergabe von Text und Anhängen an die Tastatur
   TermuxClient.kt       Termux-Befehle starten (RUN_COMMAND), Ergebnis empfangen
   TermuxLogic.kt        Regeln der Termux-Anbindung, Einrichtungsskript

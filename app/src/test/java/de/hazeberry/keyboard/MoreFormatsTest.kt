@@ -265,6 +265,46 @@ class MoreFormatsTest {
         assertTrue(problems.toString(), problems.any { it.contains("Archiv in Archiv in Archiv") })
     }
 
+    @Test
+    fun problemsInInnerArchivesAreNamed() {
+        val inner = zipBytes("notiz.txt" to "Notiz".toByteArray(), "plan.docx" to "kaputt".toByteArray())
+        val p = read(file("aussen.zip", zipBytes("innen.zip" to inner)))
+        assertTrue(p.text, p.text!!.endsWith("Notiz"))
+        val notes = FileCompose.notes(listOf(p), 1000)
+        assertEquals(notes.toString(), 1, notes.size)
+        assertTrue(notes[0], notes[0].startsWith("• aussen.zip › innen.zip › plan.docx: "))
+    }
+
+    @Test
+    fun archiveReadWithoutQuestionNamesWhatIsLeftOut() {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val reader = DocumentReader(dir, PdfText, FakeOcr())
+        fun missing(vararg names: String): Part {
+            val entries = names.map { it to if (it.endsWith("png")) png else "Text".toByteArray() }
+            return reader.readFile(file("a.zip", zipBytes(*entries.toTypedArray())), "a.zip", null, 1000)
+        }
+        assertNull(missing("text.txt").missing)
+        assertEquals(
+            "1 Bild ausgelassen (foto.png). Für die Texterkennung das Archiv allein auswählen. " +
+                "1 nicht lesbare Datei ausgelassen (ton.mp3).",
+            missing("text.txt", "ordner/foto.png", "ton.mp3").missing
+        )
+        assertEquals(
+            "4 nicht lesbare Dateien ausgelassen (1.mp3, 2.mp3, 3.mp3 …).",
+            missing("text.txt", "1.mp3", "2.mp3", "3.mp3", "4.mp3").missing
+        )
+        // Nur Bilder: Der Grund steht da statt "keine lesbare Datei".
+        val images = missing("1.png", "2.png")
+        assertNull(images.text)
+        assertEquals("2 Bilder ausgelassen (1.png, 2.png). Für die Texterkennung das Archiv allein auswählen.", images.problem)
+        // Bilder in einem Archiv im Archiv stehen nie in der Liste.
+        val outer = file("b.zip", zipBytes("innen.zip" to zipBytes("text.txt" to "Text".toByteArray(), "1.png" to png)))
+        assertEquals(
+            listOf("• b.zip › innen.zip: 1 Bild ausgelassen (1.png). Für die Texterkennung bitte entpacken und einzeln einfügen."),
+            FileCompose.notes(listOf(reader.readFile(outer, "b.zip", null, 1000)), 1000)
+        )
+    }
+
     // ================================================================== RTF, EPUB, HTML, OpenDocument
 
     @Test
@@ -409,6 +449,43 @@ Unicode: §u8364? Euro\par
         assertEquals(listOf(listOf(1, 2)), ocr.pdfCalls)
         assertEquals("Normale Seite mit Text\n\nErkannt 1\n\nErkannt 2", p.text)
         assertTrue(p.ocr)
+    }
+
+    @Test
+    fun skippedOcrIsReported() {
+        // Die Höchstlänge ist schon erreicht: Text wird weiter gelesen, die Texterkennung entfällt.
+        val ocr = FakeOcr()
+        fun pdfWith(vararg pages: String) = DocumentReader(dir, object : PdfEngine {
+            override fun pages(file: File, password: String?, maxChars: Int) = PdfPages(pages.toList(), pages.size)
+        }, ocr).apply { skipOcr = true }
+        val pdf = file("scan.pdf", "%PDF-1.4".toByteArray())
+
+        val mixed = pdfWith("Normale Seite mit Text", "").readFile(pdf, "scan.pdf", null, 1000)
+        assertEquals("Normale Seite mit Text", mixed.text)
+        assertTrue(mixed.missing, mixed.missing!!.startsWith("eingescannte Seiten nicht gelesen"))
+        assertNull(pdfWith("Normale Seite mit Text").readFile(pdf, "scan.pdf", null, 1000).missing)
+
+        val scan = pdfWith("", "").readFile(pdf, "scan.pdf", null, 1000)
+        assertNull(scan.text)
+        assertTrue(scan.problem, scan.problem!!.startsWith("Nicht mehr erkannt"))
+        assertTrue(ocr.pdfCalls.isEmpty())
+    }
+
+    @Test
+    fun longScanNamesTheMissingPages() {
+        val pdf = object : PdfEngine {
+            override fun pages(file: File, password: String?, maxChars: Int) = PdfPages(List(60) { "" }, 60)
+        }
+        val scan = file("scan.pdf", "%PDF-1.4".toByteArray())
+        val p = DocumentReader(dir, pdf, FakeOcr()).readFile(scan, "scan.pdf", null, 100_000)
+        assertTrue(p.text!!.endsWith("Erkannt 39"))
+        assertEquals(
+            listOf("• scan.pdf: nur die ersten 40 eingescannten Seiten gelesen, 20 weitere fehlen"),
+            FileCompose.notes(listOf(p), 100_000)
+        )
+        // Endet die Erkennung schon früher an der Zeichengrenze, ist sie der Grund.
+        val short = DocumentReader(dir, pdf, FakeOcr()).readFile(scan, "scan.pdf", null, 100)
+        assertEquals(listOf("• scan.pdf: gekürzt (höchstens 100 Zeichen insgesamt)"), FileCompose.notes(listOf(short), 100))
     }
 
     @Test
