@@ -5,13 +5,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
-import android.inputmethodservice.InputMethodService
 import android.os.Bundle
 import android.os.Looper
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedText
-import android.view.inputmethod.InputConnection
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,12 +19,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowToast
-import java.lang.reflect.Proxy
 import java.time.Duration
 
 /** Termux-Anbindung auf dem simulierten Android: Aufruf, Rückgabe, Taste, Kürzel, Schutzregeln. */
@@ -46,87 +42,10 @@ class TermuxAndroidTest {
             calls.removeAt(0).callback(TermuxResult(stdout, stderr, exit, TermuxResult.RESULT_OK, null, truncated))
     }
 
-    /** Ein Eingabefeld mit Text, Cursor und Markierung, wie eine App es der Tastatur zeigt. */
-    private class FakeEditor(initial: String) {
-        val text = StringBuilder(initial)
-        var start = initial.length
-        var end = initial.length
-
-        /** false: setSelection bleibt ohne Wirkung. Auf dem Gerät erfährt die Tastatur davon nichts ([claimsSelection]). */
-        var selectionAccepted = true
-        var claimsSelection = false
-
-        /** So viele Zeichen am Ende lässt die App aus, wenn sie einen Bereich markieren soll. */
-        var selectionCut = 0
-
-        /** Davor zeigt die App der Tastatur nichts, etwa nur den aktuellen Absatz eines Dokuments. */
-        var visibleFrom = 0
-
-        /** false: Die App liefert gar keinen Auszug. */
-        var extractsText = true
-        var extractedTextOverride: ExtractedText? = null
-
-        /** Wie Compose: Änderungen in einer Sammelbearbeitung wirken erst an deren Ende. */
-        var defersBatch = false
-        private var batchDepth = 0
-        private val deferred = ArrayList<() -> Unit>()
-
-        private fun edit(change: () -> Unit): Boolean {
-            if (defersBatch && batchDepth > 0) deferred.add(change) else change()
-            return true
-        }
-
-        val connection: InputConnection = Proxy.newProxyInstance(
-            InputConnection::class.java.classLoader, arrayOf(InputConnection::class.java)
-        ) { _, m, a ->
-            when (m.name) {
-                "commitText" -> edit {
-                    val s = (a[0] as CharSequence).toString()
-                    text.replace(start, end, s); start += s.length; end = start
-                }
-                "setSelection" -> {
-                    if (selectionAccepted) edit {
-                        start = a[0] as Int
-                        end = a[1] as Int
-                        if (end > start) end -= selectionCut
-                    }
-                    selectionAccepted || claimsSelection
-                }
-                "deleteSurroundingText" -> edit {
-                    val n = minOf(a[0] as Int, start)
-                    text.delete(start - n, start); start -= n; end -= n
-                }
-                "getTextBeforeCursor" -> text.substring(maxOf(visibleFrom, start - (a[0] as Int)), start)
-                "getTextAfterCursor" -> text.substring(end, minOf(text.length, end + (a[0] as Int)))
-                "getSelectedText" -> if (start == end) null else text.substring(start, end)
-                "getExtractedText" -> if (!extractsText) null else extractedTextOverride ?: extract(text.substring(visibleFrom))
-                "beginBatchEdit" -> { batchDepth++; true }
-                "endBatchEdit" -> {
-                    if (--batchDepth == 0) { deferred.forEach { it() }; deferred.clear() }
-                    true
-                }
-                else -> when (m.returnType) {
-                    java.lang.Boolean.TYPE -> false
-                    Integer.TYPE -> 0
-                    else -> null
-                }
-            }
-        } as InputConnection
-
-        /** Auszug, wie ihn Chrome und Compose für den ganzen Text liefern: nur der Anfang steht auf -1. */
-        fun extract(content: String) = ExtractedText().apply {
-            text = content
-            startOffset = visibleFrom
-            partialStartOffset = -1
-            partialEndOffset = content.length
-            selectionStart = start - visibleFrom
-            selectionEnd = end - visibleFrom
-        }
-
-        override fun toString() = text.toString()
-    }
-
     private lateinit var fake: FakeTermux
+
+    /** Die zuletzt geöffnete Tastatur. */
+    private lateinit var opened: KeyboardService
 
     @Before
     fun setUp() {
@@ -139,20 +58,21 @@ class TermuxAndroidTest {
     fun tearDown() {
         KeyboardService.testTermux = null
         FileBridge.clear()
+        assertEquals("Ab Android 13 kommt ein Toast der Tastatur nicht an", 0, ShadowToast.shownToastCount())
     }
 
+    /** Offene Tastatur in diesem Feld. */
     private fun keyboard(editor: FakeEditor, type: Int = InputType.TYPE_CLASS_TEXT): KeyboardService {
-        val service = Robolectric.buildService(KeyboardService::class.java).create().get()
+        val service = newKeyboard()
         val info = EditorInfo().apply { packageName = "com.example.chat"; inputType = type; fieldId = 42 }
         connect(service, editor, info)
+        service.open()
+        opened = service
         return service
     }
 
     private fun connect(service: KeyboardService, editor: FakeEditor, info: EditorInfo, restarting: Boolean = false) {
-        InputMethodService::class.java.getDeclaredField("mStartedInputConnection")
-            .apply { isAccessible = true }.set(service, editor.connection)
-        InputMethodService::class.java.getDeclaredField("mInputEditorInfo")
-            .apply { isAccessible = true }.set(service, info)
+        service.connect(editor.connection, info)
         service.onStartInput(info, restarting)
     }
 
@@ -160,7 +80,7 @@ class TermuxAndroidTest {
         (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
             .primaryClip?.getItemAt(0)?.text?.toString()
 
-    private fun latestToast(): String = ShadowToast.getTextOfLatestToast().orEmpty()
+    private fun message(): String = opened.message()
 
     private fun typeChars(service: KeyboardService, s: String) = s.forEach { service.onChar(it.toString()) }
 
@@ -204,7 +124,7 @@ class TermuxAndroidTest {
         fake.answer("ERGEBNIS\n")
         assertEquals("Entwurf geändert", editor.toString())
         assertEquals("ERGEBNIS", clipboardText())
-        assertTrue(ShadowToast.getTextOfLatestToast().contains("Zwischenablage"))
+        assertTrue(message().contains("Zwischenablage"))
     }
 
     @Test
@@ -213,7 +133,7 @@ class TermuxAndroidTest {
         keyboard(editor).runAction("kaputt")
         fake.answer("")
         assertEquals("wichtiger Text", editor.toString())
-        assertTrue(ShadowToast.getTextOfLatestToast().contains("nichts ausgegeben"))
+        assertTrue(message().contains("nichts ausgegeben"))
     }
 
     /** „standard“ gibt ordentlichen Text unverändert zurück. Ohne Meldung sähe es so aus, als täte ▶ nichts. */
@@ -224,32 +144,29 @@ class TermuxAndroidTest {
         fake.answer("Hallo Welt\n")
         assertEquals("Hallo Welt", same.toString())
         assertEquals("Der Cursor bleibt, wo er war", 5, same.start)
-        assertTrue(latestToast().contains("ohne sichtbare Änderung"))
+        assertTrue(message().contains("ohne sichtbare Änderung"))
 
         // Nur das Leerzeichen am Ende fällt weg. Auch das sieht niemand.
-        ShadowToast.reset()
         val trailing = FakeEditor("Hallo Welt ")
         keyboard(trailing).runAction("standard")
         fake.answer("Hallo Welt")
         assertEquals("Hallo Welt", trailing.toString())
-        assertTrue(latestToast().contains("ohne sichtbare Änderung"))
+        assertTrue(message().contains("ohne sichtbare Änderung"))
 
         // Eine Markierung bleibt stehen, damit man gleich eine andere Aktion darauf anwenden kann.
-        ShadowToast.reset()
         val selection = FakeEditor("eins zwei drei").apply { start = 5; end = 9 }
         keyboard(selection).runAction("standard")
         fake.answer("zwei")
         assertEquals("zwei", selection.text.substring(selection.start, selection.end))
-        assertTrue(latestToast().contains("ohne sichtbare Änderung"))
+        assertTrue(message().contains("ohne sichtbare Änderung"))
         assertNull(clipboardText())
 
         // Wo man es sieht, braucht es keine Meldung.
-        ShadowToast.reset()
         val visible = FakeEditor("hallo")
         keyboard(visible).runAction("grossbuchstaben")
         fake.answer("HALLO\n")
         assertEquals("HALLO", visible.toString())
-        assertEquals("", latestToast())
+        assertEquals("", message())
     }
 
     @Test
@@ -260,7 +177,7 @@ class TermuxAndroidTest {
         fake.answer("Entwurf\n")
         assertEquals("Entwurf zwei", editor.toString())
         assertNull(clipboardText())
-        assertTrue(latestToast().contains("ohne sichtbare Änderung"))
+        assertTrue(message().contains("ohne sichtbare Änderung"))
     }
 
     @Test
@@ -271,7 +188,7 @@ class TermuxAndroidTest {
         fake.answer("")
         assertEquals("Ohne Ausgabe kommt auch keine Signatur ins Feld", "", editor.toString())
         assertTrue("Die Signatur bleibt für die nächste Nachricht fällig", store.isDue())
-        assertTrue(latestToast().contains("Feld ist leer"))
+        assertTrue(message().contains("Feld ist leer"))
     }
 
     /** Termux braucht einen Moment, da tippt man leicht ein zweites Mal auf ▶. */
@@ -282,7 +199,7 @@ class TermuxAndroidTest {
         service.runAction("standard")
         service.runAction("standard")
         assertEquals(1, fake.calls.size)
-        assertTrue(latestToast().contains("Läuft noch"))
+        assertTrue(message().contains("Läuft noch"))
         fake.answer("hallo welt\n")
         assertEquals("hallo welt", editor.toString())
         assertNull(clipboardText())
@@ -311,14 +228,14 @@ class TermuxAndroidTest {
         fake.answer("Ende B", truncated = true)
         assertEquals("langer Text", selection.toString())
         assertEquals("Ende B", clipboardText())
-        assertTrue(ShadowToast.getTextOfLatestToast().contains("der Anfang fehlt"))
+        assertTrue(message().contains("der Anfang fehlt"))
 
         // Ins leere Feld geht nichts verloren, also einsetzen und nur Bescheid sagen.
         val empty = FakeEditor("")
         keyboard(empty).runAction("vorlage")
         fake.answer("Ende C", truncated = true)
         assertEquals("Ende C", empty.toString())
-        assertTrue(ShadowToast.getTextOfLatestToast().contains("der Anfang fehlt"))
+        assertTrue(message().contains("der Anfang fehlt"))
 
         // Bei einem Kürzel auch nicht: Ersetzt wird nur das Kürzel selbst.
         val shortcut = FakeEditor("")
@@ -333,7 +250,7 @@ class TermuxAndroidTest {
         keyboard(editor).runAction("standard")
         fake.answer("", exit = 1, stderr = "curl: (6) Could not resolve host")
         assertEquals("x", editor.toString())
-        assertEquals("Skript-Fehler: curl: (6) Could not resolve host", ShadowToast.getTextOfLatestToast())
+        assertEquals("Skript-Fehler: curl: (6) Could not resolve host", message())
     }
 
     @Test
@@ -341,7 +258,7 @@ class TermuxAndroidTest {
         val editor = FakeEditor("geheim")
         keyboard(editor, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).runAction("standard")
         assertTrue(fake.calls.isEmpty())
-        assertTrue(ShadowToast.getTextOfLatestToast().contains("Passwortfeldern"))
+        assertTrue(message().contains("Passwortfeldern"))
     }
 
     // ------------------------------------------------------------------ Kürzel
@@ -580,7 +497,7 @@ class TermuxAndroidTest {
     fun missingOrSilentlyShortenedExtractStartsNothing() {
         val none = FakeEditor("vorne hinten").apply { extractsText = false }
         keyboard(none).runAction("standard")
-        assertTrue(ShadowToast.getTextOfLatestToast().contains("nicht vollständig lesbar"))
+        assertTrue(message().contains("nicht vollständig lesbar"))
 
         for (cursor in listOf(0, 5, 12)) {
             val short = FakeEditor("vorne hinten").apply { start = cursor; end = cursor }
@@ -633,7 +550,7 @@ class TermuxAndroidTest {
         val tooLong = FakeEditor("x".repeat(TermuxLogic.MAX_INPUT + 50_000)).apply { start = 120_000; end = 120_000 }
         keyboard(tooLong).runAction("standard")
         assertTrue(fake.calls.isEmpty())
-        assertEquals("Zu viel Text für Termux (höchstens 100.000 Zeichen).", ShadowToast.getTextOfLatestToast())
+        assertEquals("Zu viel Text für Termux (höchstens 100.000 Zeichen).", message())
     }
 
     /** Compose wendet Änderungen einer Sammelbearbeitung erst am Ende an, auch die Markierung. */
@@ -692,7 +609,7 @@ class TermuxAndroidTest {
         fake.answer("\n")
 
         assertEquals(";;datum ", editor.toString())
-        assertTrue(ShadowToast.getTextOfLatestToast().contains("nichts ausgegeben"))
+        assertTrue(message().contains("nichts ausgegeben"))
     }
 
     /** Leerraum ist eine Ausgabe: Ein Kürzel für den Tabulator soll funktionieren. */
@@ -703,7 +620,7 @@ class TermuxAndroidTest {
         typeChars(keyboard(editor), ";;echo ")
         fake.answer(";;echo\n")
         assertEquals(";;echo ", editor.toString())
-        assertEquals("", latestToast())
+        assertEquals("", message())
     }
 
     @Test

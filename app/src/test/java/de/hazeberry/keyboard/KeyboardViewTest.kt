@@ -1,0 +1,214 @@
+package de.hazeberry.keyboard
+
+import android.content.pm.PackageInfo
+import android.graphics.Rect
+import android.os.Build
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.TextView
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowToast
+import org.robolectric.util.ReflectionHelpers
+import java.time.Duration
+
+/** Die offene Tastatur mit echten Berührungen. */
+@RunWith(RobolectricTestRunner::class)
+class KeyboardViewTest {
+
+    private val context get() = RuntimeEnvironment.getApplication()
+    private val editor = FakeEditor("")
+    private lateinit var keyboard: KeyboardService
+
+    @After
+    fun tearDown() {
+        KeyboardService.testTermux = null
+    }
+
+    private fun open(type: Int = InputType.TYPE_CLASS_TEXT) {
+        val info = EditorInfo().apply { packageName = "com.example.chat"; inputType = type }
+        keyboard = newKeyboard().apply { connect(editor.connection, info); onStartInput(info, false); open() }
+        idle(1000) // Die Uhr startet hier fast bei 0, das erste Antippen von ⇧ wäre sonst ein doppeltes.
+    }
+
+    private fun idle(millis: Long = 0) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis))
+
+    // ------------------------------------------------------------------ Finger
+
+    private fun texts(v: View = keyboard.root): List<TextView> = when {
+        !v.isShown -> emptyList()
+        v is TextView -> listOf(v)
+        v is ViewGroup -> (0 until v.childCount).flatMap { texts(v.getChildAt(it)) }
+        else -> emptyList()
+    }
+
+    private fun key(label: String): TextView = texts().first { it.text.toString().equals(label, ignoreCase = true) }
+
+    private fun area(v: View) = Rect(0, 0, v.width, v.height)
+        .also { (keyboard.root as ViewGroup).offsetDescendantRectToMyCoords(v, it) }
+
+    /** Aufgelegte Finger in der Reihenfolge des Auflegens: Nummer, Beschriftung beim Auflegen, Ort. */
+    private val fingers = ArrayList<Triple<Int, String, Rect>>()
+    private var downTime = 0L
+
+    private fun press(label: String) {
+        val number = (0..9).first { n -> fingers.none { it.first == n } }
+        fingers += Triple(number, label, area(key(label)))
+        if (fingers.size == 1) downTime = SystemClock.uptimeMillis()
+        send(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, fingers.lastIndex)
+    }
+
+    private fun release(label: String) {
+        val index = fingers.indexOfFirst { it.second == label }
+        send(MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, index)
+        fingers.removeAt(index)
+    }
+
+    private fun send(single: Int, further: Int, index: Int) {
+        val action = if (fingers.size == 1) single else further or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+        val event = MotionEvent.obtain(
+            downTime, SystemClock.uptimeMillis(), action, fingers.size,
+            fingers.map { MotionEvent.PointerProperties().apply { id = it.first } }.toTypedArray(),
+            fingers.map { f ->
+                MotionEvent.PointerCoords().apply { x = f.third.exactCenterX(); y = f.third.exactCenterY() }
+            }.toTypedArray(),
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0
+        )
+        keyboard.root.dispatchTouchEvent(event)
+        idle()
+    }
+
+    private fun tap(label: String) {
+        press(label)
+        idle(80)
+        release(label)
+    }
+
+    /** Tippt auf der Buchstabenseite, samt Leertaste und Punkt. */
+    private fun type(s: String) = s.forEach { tap(if (it == ' ') "␣" else it.toString()) }
+
+    // ------------------------------------------------------------------ Meldungen
+
+    private fun withTermux(): ArrayList<(TermuxResult) -> Unit> {
+        SignatureStore(context).termuxEnabled = true
+        val answers = ArrayList<(TermuxResult) -> Unit>()
+        KeyboardService.testTermux = object : TermuxRunner {
+            override fun run(label: String, args: List<String>, stdin: String?, callback: (TermuxResult) -> Unit) {
+                answers += callback
+            }
+        }
+        return answers
+    }
+
+    private fun output(s: String) = TermuxResult(s, "", 0, TermuxResult.RESULT_OK, null, false)
+
+    /** Ab Android 13 unterdrückt das System Toasts einer Tastatur. ▶ blieb deshalb ohne Termux einfach stumm. */
+    @Test
+    fun termuxKeySaysWhatIsMissing() {
+        SignatureStore(context).termuxEnabled = true
+        open()
+        tap("▶"); idle()
+        assertEquals("Termux ist nicht installiert.", keyboard.message())
+
+        shadowOf(context.packageManager).installPackage(PackageInfo().apply { packageName = TermuxLogic.PACKAGE })
+        tap("▶"); idle()
+        assertTrue(keyboard.message(), keyboard.message().contains("darf Termux noch nicht steuern"))
+        assertEquals(0, ShadowToast.shownToastCount())
+    }
+
+    @Test
+    fun messageLetsTouchesThroughAndDisappears() {
+        val answers = withTermux()
+        open()
+        type("ok")
+        tap("▶")
+        answers.removeAt(0)(output("ok"))
+        idle()
+        assertTrue(keyboard.message().contains("ohne sichtbare Änderung"))
+
+        val space = area(key("␣"))
+        val message = area(keyboard.root.findViewWithTag("message"))
+        assertTrue("Die Meldung liegt über der Leertaste", message.contains(space.centerX(), space.centerY()))
+        type(" so")
+        assertEquals("ok so", editor.toString())
+
+        idle(2000)
+        assertTrue("Zeit zum Lesen", keyboard.message().isNotEmpty())
+        idle(5000)
+        assertEquals("", keyboard.message())
+    }
+
+    @Test
+    fun newRunHidesOldMessage() {
+        val answers = withTermux()
+        open()
+        type("ok")
+        tap("▶")
+        answers.removeAt(0)(output("ok"))
+        assertTrue(keyboard.message().isNotEmpty())
+        tap("▶")
+        assertEquals("", keyboard.message())
+        answers.removeAt(0)(output("OK"))
+        assertEquals("OK", editor.toString())
+        assertEquals("", keyboard.message())
+    }
+
+    /** Tippt einen Text, startet ▶, schließt die Tastatur und lässt Termux erst dann mit einem Fehler antworten. */
+    private fun failAfterClosing() {
+        val answers = withTermux()
+        open()
+        type("ok")
+        tap("▶")
+        keyboard.hideWindow()
+        answers.removeAt(0)(TermuxResult.failure("Fehler aus Termux"))
+        assertEquals("", keyboard.message())
+    }
+
+    @Test
+    fun messageWaitsForTheKeyboard() {
+        failAfterClosing()
+        idle(60_000)
+        keyboard.showWindow(true); idle()
+        assertEquals("Fehler aus Termux", keyboard.message())
+        // Nur einmal, nicht bei jedem Öffnen.
+        idle(10_000)
+        keyboard.hideWindow()
+        keyboard.showWindow(true); idle()
+        assertEquals("", keyboard.message())
+    }
+
+    @Test
+    fun oldMessageIsDropped() {
+        failAfterClosing()
+        idle(4 * 60_000)
+        keyboard.showWindow(true); idle()
+        assertEquals("", keyboard.message())
+    }
+
+    /** Dort kommt ein Toast an, auch bei geschlossener Tastatur. */
+    @Test
+    fun upToAndroid12ClosedKeyboardUsesToast() {
+        val sdk = Build.VERSION.SDK_INT
+        try {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", Build.VERSION_CODES.S_V2)
+            failAfterClosing()
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", sdk)
+        }
+        assertEquals("Fehler aus Termux", ShadowToast.getTextOfLatestToast())
+        keyboard.showWindow(true); idle()
+        assertEquals("", keyboard.message())
+    }
+}

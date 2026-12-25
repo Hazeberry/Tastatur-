@@ -37,7 +37,7 @@ class TermuxClient(context: Context) : TermuxRunner {
 
         if (!isInstalled(app)) return fail(id, "Termux ist nicht installiert.")
         if (!hasPermission(app)) {
-            return fail(id, "Die Tastatur darf Termux noch nicht steuern. Bitte in den Einstellungen die Berechtigung erteilen.")
+            return fail(id, NO_PERMISSION)
         }
 
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
@@ -62,7 +62,7 @@ class TermuxClient(context: Context) : TermuxRunner {
             val started = app.startForegroundService(intent)
             if (started == null) fail(id, "Termux ist nicht installiert oder zu alt (nötig: 0.109 oder neuer).")
         } catch (e: SecurityException) {
-            fail(id, "Die Tastatur darf Termux noch nicht steuern. Bitte in den Einstellungen die Berechtigung erteilen.")
+            fail(id, NO_PERMISSION)
         } catch (e: Exception) {
             fail(id, "Termux konnte nicht gestartet werden (${e.message ?: e.javaClass.simpleName}).")
         }
@@ -87,6 +87,9 @@ class TermuxClient(context: Context) : TermuxRunner {
         const val EXTRA_LABEL = "com.termux.RUN_COMMAND_COMMAND_LABEL"
         const val EXTRA_PENDING_INTENT = "com.termux.RUN_COMMAND_PENDING_INTENT"
         internal const val EXTRA_ID = "de.hazeberry.keyboard.extra.TERMUX_ID"
+
+        private const val NO_PERMISSION =
+            "Die Tastatur darf Termux noch nicht steuern. Bitte in ihren Einstellungen die Berechtigung erteilen."
 
         private val main = Handler(Looper.getMainLooper())
         private val nextId = AtomicInteger((System.currentTimeMillis() and 0xFFFF).toInt())

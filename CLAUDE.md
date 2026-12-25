@@ -34,6 +34,11 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
   `onUpdateSelection`). Alles Getippte läuft über `type()`, Text aus Dateien und Skripten über
   `insertText()`; beide stellen bei leerem Feld eine fällige Signatur voran. Passwortfelder
   (`isSensitiveField`) sind überall ausgenommen.
+- Meldungen zeigt die Tastatur nur über `showMessage`: über der untersten Tastenreihe, Berührungen
+  gehen durch, und bei geschlossener Tastatur wartet die Meldung bis zu 3 Minuten. Ein Toast käme ab
+  Android 13 nicht an, denn das System unterdrückt ihn bei Apps ohne Benachrichtigungsrecht, die nicht
+  im Vordergrund sind, und eine Tastatur zählt nicht dazu. In den Activities sind Toasts richtig. Ab
+  Android 12 zeigen sie nur zwei Zeilen, rund 65 Zeichen: kurz halten, das Wichtigste zuerst.
 - `SignatureStore`: alle Einstellungen in SharedPreferences. `TaskerReceiver`: Broadcast-API,
   Signatur ändern nur mit Token. `SettingsActivity`: Einrichtung, UI ebenfalls programmatisch;
   speichert beim Verlassen alle Felder, die Signatur aber nur, wenn sie dort geändert wurde
@@ -92,8 +97,6 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
 - Kürzel lösen nur aus, wenn sie in `typedBuffer` stehen (nur was über `type()` lief). Leere Ausgabe
   ersetzt nie Text, auch kein Kürzel. Passwortfelder sind gesperrt. Die Funktion ist standardmäßig
   aus (`SignatureStore.termuxEnabled`).
-- Meldungen (Toasts) kurz halten und mit dem Wichtigsten beginnen: Ab Android 12 zeigt das System
-  nur zwei Zeilen, das sind rund 65 Zeichen.
 - Die Tastatur greift nie direkt auf Termux-Dateien oder Shared Storage zu (keine
   Speicher-Berechtigung); alles läuft über Befehle in Termux.
 
@@ -137,15 +140,17 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
   `EXTRA_NO_PICKER` + `start(uris)`, Fake-OCR über `FilePickerActivity.ocrEngine`, Meldungen über
   `lastToast`/`lastSummary`; Dialoginhalte der Vorschau werden über View-Tags gefunden
   (`query:<Name>`, `file:<n>`, `preview`, `counter`, `notes`, `copy`), Kontrast und Sichtbarkeit der
-  Knöpfe werden gemessen (Abschnitt "Aussehen"); Tastatur-Tests setzen `mStartedInputConnection`/`mInputEditorInfo`
-  per Reflection und nutzen eine Proxy-`InputConnection`. Braucht `--add-opens java.base/java.io`
-  (in `build.gradle.kts` gesetzt).
+  Knöpfe werden gemessen (Abschnitt "Aussehen"); Tastatur-Tests nutzen eine Proxy-`InputConnection`.
+  Braucht `--add-opens java.base/java.io` (in `build.gradle.kts` gesetzt).
+- `KeyboardTestSupport`: `connect()` setzt das Eingabefeld per Reflection, `open()` blendet die Tastatur
+  über den echten Android-Ablauf ein (mit Fenster und Größe), `message()` liest ihre Meldung.
+  `KeyboardViewTest` tippt darauf mit echten Berührungen, auch mit mehreren Fingern.
 - `SettingsActivityTest` (Robolectric): Abfragen bearbeiten, Rückfragen, was gespeichert wird.
 - Termux: `TermuxLogicTest` führt das echte `SETUP_SCRIPT` mit bash in einem Temp-Home aus und
   ruft die Beispielaktionen und Kürzel auf (wird ohne bash übersprungen). `TermuxAndroidTest`
-  ersetzt Termux über `KeyboardService.testTermux` und simuliert das Eingabefeld mit einer
-  Proxy-`InputConnection` (`FakeEditor`: Text, Cursor, Markierung). Schwierige Apps lassen sich dort
-  einstellen: abgelehnte Markierung, unvollständiger Auszug, aufgeschobene Änderungen wie bei Compose.
+  ersetzt Termux über `KeyboardService.testTermux` und simuliert das Eingabefeld mit `FakeEditor`
+  (Text, Cursor, Markierung; in `KeyboardTestSupport`). Schwierige Apps lassen sich dort einstellen:
+  abgelehnte Markierung, unvollständiger Auszug, aufgeschobene Änderungen wie bei Compose.
 - Nicht automatisch testbar: Tesseract zur Laufzeit (native Bibliothek), echtes Verhalten
   fremder Apps bei `commitContent`/Teilen und das Zusammenspiel mit einem echten Termux.
 - Achtung in Kotlin-Testquellen: `\uXXXX` wird auch in Rohstrings (`"""..."""`) als Unicode-Escape

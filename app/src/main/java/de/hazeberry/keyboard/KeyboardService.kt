@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.SystemClock
 import android.text.InputType
 import android.text.TextUtils
@@ -23,6 +24,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -59,6 +61,9 @@ class KeyboardService : InputMethodService() {
 
         private const val NO_VISIBLE_CHANGE =
             "Fertig, ohne sichtbare Änderung. ▶ lange drücken: alle Aktionen."
+
+        /** So lange wartet eine Meldung auf die nächste sichtbare Tastatur. Danach versteht sie niemand mehr. */
+        private const val MESSAGE_WAIT_MS = 3 * 60 * 1000L
     }
 
     private lateinit var store: SignatureStore
@@ -72,6 +77,13 @@ class KeyboardService : InputMethodService() {
     private var page = Page.LETTERS
     private var shift = Shift.OFF
     private var lastShiftTap = 0L
+
+    private var messageView: TextView? = null
+    private val hideMessage = Runnable { messageView?.visibility = View.GONE }
+
+    /** Meldung, die auf die nächste sichtbare Tastatur wartet, und seit wann. */
+    private var waitingMessage: String? = null
+    private var waitingSince = 0L
 
     /** Hatte das Eingabefeld zuletzt Text? Der Wechsel auf "leer" gilt als gesendete Nachricht. */
     private var fieldHadText = false
@@ -149,11 +161,36 @@ class KeyboardService : InputMethodService() {
         container.addView(bar)
         container.addView(keys)
 
+        // Liegt über der untersten Tastenreihe und nimmt keine Berührungen an: Man kann weitertippen.
+        val message = TextView(this).apply {
+            tag = "message"
+            textSize = 14f
+            setTextColor(palette.background)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(palette.text)
+            }
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+
         keysContainer = keys
         statusView = status
+        messageView = message
         render()
         refreshStatus()
-        return container
+
+        val wrap = FrameLayout.LayoutParams.WRAP_CONTENT
+        return FrameLayout(this).apply {
+            addView(container, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, wrap))
+            addView(
+                message,
+                FrameLayout.LayoutParams(wrap, wrap, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                    .apply { setMargins(dp(6), 0, dp(6), dp(8)) }
+            )
+        }
     }
 
     private fun render() {
@@ -535,8 +572,7 @@ class KeyboardService : InputMethodService() {
         try {
             startActivity(intent)
         } catch (e: Exception) {
-            Toast.makeText(this, "Dateidialog konnte nicht geöffnet werden.", Toast.LENGTH_SHORT)
-                .show()
+            showMessage("Dateidialog konnte nicht geöffnet werden.")
         }
     }
 
@@ -567,11 +603,7 @@ class KeyboardService : InputMethodService() {
                 if (!ok) rejected++
             }
             if (rejected > 0) {
-                Toast.makeText(
-                    this,
-                    "Die App hat ${if (rejected == 1) "den Anhang" else "$rejected Anhänge"} nicht angenommen.",
-                    Toast.LENGTH_LONG
-                ).show()
+                showMessage("Die App hat ${if (rejected == 1) "den Anhang" else "$rejected Anhänge"} nicht angenommen.")
             }
         }
     }
@@ -587,7 +619,7 @@ class KeyboardService : InputMethodService() {
     private fun runDefaultAction() {
         val name = store.termuxAction.trim()
         if (!TermuxLogic.isValidActionName(name)) {
-            toast("Ungültiger Name der Standard-Aktion. Bitte in den Einstellungen prüfen.")
+            showMessage("Ungültiger Name der Standard-Aktion. Bitte in den Einstellungen prüfen.")
             return
         }
         runAction(name)
@@ -660,21 +692,21 @@ class KeyboardService : InputMethodService() {
     internal fun runAction(name: String) {
         val ic = currentInputConnection ?: return
         if (isSensitiveField()) {
-            toast("Termux-Aktionen sind in Passwortfeldern gesperrt.")
+            showMessage("Termux-Aktionen sind in Passwortfeldern gesperrt.")
             return
         }
         val target = readTarget(if (ic.getSelectedText(0).isNullOrEmpty()) TermuxMode.FIELD else TermuxMode.SELECTION)
         if (target == null) {
-            toast("Feld nicht vollständig lesbar. Bitte den Text markieren, dann ▶.")
+            showMessage("Feld nicht vollständig lesbar. Bitte den Text markieren, dann ▶.")
             return
         }
         if (target.original.length > TermuxLogic.MAX_INPUT) {
-            toast("Zu viel Text für Termux (höchstens ${TermuxLogic.MAX_INPUT / 1000}.000 Zeichen).")
+            showMessage("Zu viel Text für Termux (höchstens ${TermuxLogic.MAX_INPUT / 1000}.000 Zeichen).")
             return
         }
         val job = name to target
         if (!runningActions.add(job)) {
-            toast("Läuft noch: $name")
+            showMessage("Läuft noch: $name")
             return
         }
         startTermux(name, TermuxLogic.actionCommand(name), target.original) {
@@ -740,6 +772,7 @@ class KeyboardService : InputMethodService() {
     private fun startTermux(label: String, args: List<String>, stdin: String?, done: (TermuxResult) -> Unit) {
         termuxJobs++
         termuxLabel = label
+        hideMessage.run() // Gehört zu einem früheren Aufruf.
         refreshStatus()
         termux.run(label, args, stdin) { result ->
             termuxJobs = (termuxJobs - 1).coerceAtLeast(0)
@@ -751,20 +784,20 @@ class KeyboardService : InputMethodService() {
     /** Setzt das Ergebnis nur ein, wenn das Ziel noch genau so dasteht wie beim Start. */
     private fun applyTermuxResult(target: TermuxTarget, result: TermuxResult) {
         if (!result.success) {
-            toast(TermuxLogic.describeFailure(result))
+            showMessage(TermuxLogic.describeFailure(result))
             return
         }
         val text = TermuxLogic.normalizeOutput(result.stdout)
         // Ein Kürzel darf bewusst nur Leerraum liefern (Tabulator), aber nicht gar nichts.
         val nothing = if (target.mode == TermuxMode.TRIGGER) text.isEmpty() else text.isBlank()
         if (nothing && target.original.isNotBlank()) {
-            toast("Das Skript hat nichts ausgegeben. Der Text bleibt unverändert.")
+            showMessage("Das Skript hat nichts ausgegeben. Der Text bleibt unverändert.")
             return
         }
         // ▶ muss sich immer melden, wenn man am Text nichts sieht. Sonst wirkt die Taste kaputt.
         val action = target.mode != TermuxMode.TRIGGER
         if (action && text == target.original) {
-            toast(if (text.isEmpty()) "Das Feld ist leer, und das Skript hat nichts ausgegeben." else NO_VISIBLE_CHANGE)
+            showMessage(if (text.isEmpty()) "Das Feld ist leer, und das Skript hat nichts ausgegeben." else NO_VISIBLE_CHANGE)
             return
         }
         if (result.stdoutTruncated) {
@@ -773,7 +806,7 @@ class KeyboardService : InputMethodService() {
                 copyToClipboard(text, "der Anfang fehlt (zu lang)")
                 return
             }
-            toast("Ausgabe zu lang für Termux, der Anfang fehlt.")
+            showMessage("Ausgabe zu lang für Termux, der Anfang fehlt.")
         }
 
         val ic = currentInputConnection
@@ -801,7 +834,7 @@ class KeyboardService : InputMethodService() {
         fieldHadText = !isFieldEmpty()
         updateAutoCap()
         if (action && target.original.isNotEmpty() && text.trimEnd() == target.original.trimEnd()) {
-            toast(NO_VISIBLE_CHANGE) // Nur Leerraum am Ende ist weggefallen oder dazugekommen.
+            showMessage(NO_VISIBLE_CHANGE) // Nur Leerraum am Ende ist weggefallen oder dazugekommen.
         }
     }
 
@@ -821,15 +854,38 @@ class KeyboardService : InputMethodService() {
         return selected
     }
 
-    /** Der Ort steht vorn: Android zeigt von einer Meldung nur zwei Zeilen. */
     private fun copyToClipboard(text: String, reason: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("Termux", text))
-        toast("Ergebnis in der Zwischenablage, $reason.")
+        showMessage("Ergebnis in der Zwischenablage, $reason.")
     }
 
-    private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    // ------------------------------------------------------------------ Meldungen
+
+    /**
+     * Zeigt eine Meldung in der Tastatur selbst. Ein Toast käme ab Android 13 nicht an: Das System
+     * unterdrückt ihn bei Apps ohne Benachrichtigungsrecht, sobald sie nicht im Vordergrund sind, und
+     * eine Tastatur gilt nicht als Vordergrund. Ist sie gerade zu, wartet die Meldung.
+     */
+    private fun showMessage(text: String) {
+        val view = messageView
+        if (isInputViewShown && view != null) {
+            view.text = text
+            view.visibility = View.VISIBLE
+            view.removeCallbacks(hideMessage)
+            view.postDelayed(hideMessage, 2000L + 50L * text.length) // Zeit zum Lesen
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+        } else {
+            waitingMessage = text
+            waitingSince = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private fun showWaitingMessage() {
+        val text = waitingMessage ?: return
+        waitingMessage = null
+        if (SystemClock.elapsedRealtime() - waitingSince < MESSAGE_WAIT_MS) showMessage(text)
     }
 
     // ------------------------------------------------------------------ Status
@@ -865,6 +921,7 @@ class KeyboardService : InputMethodService() {
         render()
         updateAutoCap()
         refreshStatus()
+        showWaitingMessage()
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
