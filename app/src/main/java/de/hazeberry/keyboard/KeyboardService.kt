@@ -56,6 +56,9 @@ class KeyboardService : InputMethodService() {
 
         /** So viel Text wird um den Cursor gelesen: ein Zeichen mehr, als an Termux gehen darf. */
         private const val READ_LIMIT = TermuxLogic.MAX_INPUT + 1
+
+        private const val NO_VISIBLE_CHANGE =
+            "Fertig, ohne sichtbare Änderung. ▶ lange drücken: alle Aktionen."
     }
 
     private lateinit var store: SignatureStore
@@ -85,6 +88,9 @@ class KeyboardService : InputMethodService() {
     /** Laufende Termux-Aufrufe und der Name des letzten, für die Statuszeile. */
     private var termuxJobs = 0
     private var termuxLabel: String? = null
+
+    /** Laufende Aktionen mit ihrem Ziel. Wer ungeduldig noch einmal ▶ tippt, startet sie nicht doppelt. */
+    private val runningActions = HashSet<Pair<String, TermuxTarget>>()
 
     /** Aktionsliste aus Termux (null = wird geladen) bzw. Fehlermeldung dazu. */
     private var termuxActions: List<String>? = null
@@ -666,7 +672,15 @@ class KeyboardService : InputMethodService() {
             toast("Zu viel Text für Termux (höchstens ${TermuxLogic.MAX_INPUT / 1000}.000 Zeichen).")
             return
         }
-        startTermux(name, TermuxLogic.actionCommand(name), target.original) { applyTermuxResult(target, it) }
+        val job = name to target
+        if (!runningActions.add(job)) {
+            toast("Läuft noch: $name")
+            return
+        }
+        startTermux(name, TermuxLogic.actionCommand(name), target.original) {
+            runningActions.remove(job)
+            applyTermuxResult(target, it)
+        }
     }
 
     /** Kürzel vor dem Cursor, das der Nutzer gerade selbst getippt hat, oder null. */
@@ -747,9 +761,15 @@ class KeyboardService : InputMethodService() {
             toast("Das Skript hat nichts ausgegeben. Der Text bleibt unverändert.")
             return
         }
+        // ▶ muss sich immer melden, wenn man am Text nichts sieht. Sonst wirkt die Taste kaputt.
+        val action = target.mode != TermuxMode.TRIGGER
+        if (action && text == target.original) {
+            toast(if (text.isEmpty()) "Das Feld ist leer, und das Skript hat nichts ausgegeben." else NO_VISIBLE_CHANGE)
+            return
+        }
         if (result.stdoutTruncated) {
             // Termux behält nur das Ende. Ohne ihren Anfang darf die Ausgabe keinen Text ersetzen.
-            if (target.mode != TermuxMode.TRIGGER && target.original.isNotEmpty()) {
+            if (action && target.original.isNotEmpty()) {
                 copyToClipboard(text, "der Anfang fehlt (zu lang)")
                 return
             }
@@ -780,6 +800,9 @@ class KeyboardService : InputMethodService() {
         typedBuffer.setLength(0)
         fieldHadText = !isFieldEmpty()
         updateAutoCap()
+        if (action && target.original.isNotEmpty() && text.trimEnd() == target.original.trimEnd()) {
+            toast(NO_VISIBLE_CHANGE) // Nur Leerraum am Ende ist weggefallen oder dazugekommen.
+        }
     }
 
     /**

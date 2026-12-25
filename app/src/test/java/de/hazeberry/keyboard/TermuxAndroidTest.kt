@@ -160,6 +160,8 @@ class TermuxAndroidTest {
         (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
             .primaryClip?.getItemAt(0)?.text?.toString()
 
+    private fun latestToast(): String = ShadowToast.getTextOfLatestToast().orEmpty()
+
     private fun typeChars(service: KeyboardService, s: String) = s.forEach { service.onChar(it.toString()) }
 
     // ------------------------------------------------------------------ Aktionen
@@ -214,6 +216,87 @@ class TermuxAndroidTest {
         assertTrue(ShadowToast.getTextOfLatestToast().contains("nichts ausgegeben"))
     }
 
+    /** „standard“ gibt ordentlichen Text unverändert zurück. Ohne Meldung sähe es so aus, als täte ▶ nichts. */
+    @Test
+    fun resultWithoutVisibleChangeIsReported() {
+        val same = FakeEditor("Hallo Welt").apply { start = 5; end = 5 }
+        keyboard(same).runAction("standard")
+        fake.answer("Hallo Welt\n")
+        assertEquals("Hallo Welt", same.toString())
+        assertEquals("Der Cursor bleibt, wo er war", 5, same.start)
+        assertTrue(latestToast().contains("ohne sichtbare Änderung"))
+
+        // Nur das Leerzeichen am Ende fällt weg. Auch das sieht niemand.
+        ShadowToast.reset()
+        val trailing = FakeEditor("Hallo Welt ")
+        keyboard(trailing).runAction("standard")
+        fake.answer("Hallo Welt")
+        assertEquals("Hallo Welt", trailing.toString())
+        assertTrue(latestToast().contains("ohne sichtbare Änderung"))
+
+        // Eine Markierung bleibt stehen, damit man gleich eine andere Aktion darauf anwenden kann.
+        ShadowToast.reset()
+        val selection = FakeEditor("eins zwei drei").apply { start = 5; end = 9 }
+        keyboard(selection).runAction("standard")
+        fake.answer("zwei")
+        assertEquals("zwei", selection.text.substring(selection.start, selection.end))
+        assertTrue(latestToast().contains("ohne sichtbare Änderung"))
+        assertNull(clipboardText())
+
+        // Wo man es sieht, braucht es keine Meldung.
+        ShadowToast.reset()
+        val visible = FakeEditor("hallo")
+        keyboard(visible).runAction("grossbuchstaben")
+        fake.answer("HALLO\n")
+        assertEquals("HALLO", visible.toString())
+        assertEquals("", latestToast())
+    }
+
+    @Test
+    fun unchangedResultNeedsNoClipboardWhenUserTypedOn() {
+        val editor = FakeEditor("Entwurf")
+        keyboard(editor).runAction("standard")
+        editor.text.append(" zwei"); editor.start = editor.text.length; editor.end = editor.start
+        fake.answer("Entwurf\n")
+        assertEquals("Entwurf zwei", editor.toString())
+        assertNull(clipboardText())
+        assertTrue(latestToast().contains("ohne sichtbare Änderung"))
+    }
+
+    @Test
+    fun emptyFieldWithoutOutputIsReportedAndKeepsSignatureDue() {
+        val store = SignatureStore(context).apply { enabled = true; signature = "SIGNATUR"; pending = true }
+        val editor = FakeEditor("")
+        keyboard(editor).runAction("standard")
+        fake.answer("")
+        assertEquals("Ohne Ausgabe kommt auch keine Signatur ins Feld", "", editor.toString())
+        assertTrue("Die Signatur bleibt für die nächste Nachricht fällig", store.isDue())
+        assertTrue(latestToast().contains("Feld ist leer"))
+    }
+
+    /** Termux braucht einen Moment, da tippt man leicht ein zweites Mal auf ▶. */
+    @Test
+    fun secondTapDoesNotRunTheSameActionAgain() {
+        val editor = FakeEditor("hallo  welt")
+        val service = keyboard(editor)
+        service.runAction("standard")
+        service.runAction("standard")
+        assertEquals(1, fake.calls.size)
+        assertTrue(latestToast().contains("Läuft noch"))
+        fake.answer("hallo welt\n")
+        assertEquals("hallo welt", editor.toString())
+        assertNull(clipboardText())
+
+        // Eine andere Aktion darf daneben laufen, und danach geht auch dieselbe wieder.
+        service.runAction("standard")
+        service.runAction("liste")
+        assertEquals(listOf("standard", "liste"), fake.calls.map { it.label })
+        fake.answer("", exit = 1, stderr = "Fehler")
+        fake.answer("", exit = 1, stderr = "Fehler")
+        service.runAction("standard")
+        assertEquals("Auch nach einem Fehler", 1, fake.calls.size)
+    }
+
     /** Termux schickt von zu langer Ausgabe nur das Ende. Damit darf kein Text ersetzt werden. */
     @Test
     fun truncatedOutputNeverReplacesText() {
@@ -236,6 +319,12 @@ class TermuxAndroidTest {
         fake.answer("Ende C", truncated = true)
         assertEquals("Ende C", empty.toString())
         assertTrue(ShadowToast.getTextOfLatestToast().contains("der Anfang fehlt"))
+
+        // Bei einem Kürzel auch nicht: Ersetzt wird nur das Kürzel selbst.
+        val shortcut = FakeEditor("")
+        typeChars(keyboard(shortcut), ";;lang ")
+        fake.answer("Ende D", truncated = true)
+        assertEquals("Ende D ", shortcut.toString())
     }
 
     @Test
@@ -340,12 +429,26 @@ class TermuxAndroidTest {
 
         val filled = FakeEditor("")
         val other = keyboard(filled)
-        typeChars(other, "am ;;datum")
+        typeChars(other, "am  ;;datum")
         other.runAction("standard")
         fake.answer("am ;;datum\n")
         typeChars(other, " ")
         assertEquals("am ;;datum ", filled.toString())
         assertTrue(fake.calls.isEmpty())
+    }
+
+    /** Hat die Aktion nichts geändert, steht dort weiter das selbst getippte Kürzel. */
+    @Test
+    fun typedShortcutStillRunsAfterActionWithoutChange() {
+        val editor = FakeEditor("")
+        val service = keyboard(editor)
+        typeChars(service, "am ;;datum")
+        service.runAction("standard")
+        fake.answer("am ;;datum\n")
+        typeChars(service, " ")
+        assertEquals(listOf(TermuxLogic.TRIGGER_SCRIPT, "datum"), fake.calls.single().args)
+        fake.answer("25.12.2026\n")
+        assertEquals("am 25.12.2026 ", editor.toString())
     }
 
     @Test
@@ -593,6 +696,16 @@ class TermuxAndroidTest {
     }
 
     /** Leerraum ist eine Ausgabe: Ein Kürzel für den Tabulator soll funktionieren. */
+    /** Der Hinweis auf ▶ gilt nur für Aktionen. Hier hat niemand ▶ getippt. */
+    @Test
+    fun shortcutReturningItselfShowsNoActionMessage() {
+        val editor = FakeEditor("")
+        typeChars(keyboard(editor), ";;echo ")
+        fake.answer(";;echo\n")
+        assertEquals(";;echo ", editor.toString())
+        assertEquals("", latestToast())
+    }
+
     @Test
     fun shortcutMayInsertWhitespace() {
         val editor = FakeEditor("")
