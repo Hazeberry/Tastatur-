@@ -53,6 +53,9 @@ class KeyboardService : InputMethodService() {
         /** Nur für Tests: Termux-Aufrufe abfangen. */
         @Volatile
         internal var testTermux: TermuxRunner? = null
+
+        /** So viel Text wird um den Cursor gelesen: ein Zeichen mehr, als an Termux gehen darf. */
+        private const val READ_LIMIT = TermuxLogic.MAX_INPUT + 1
     }
 
     private lateinit var store: SignatureStore
@@ -73,8 +76,11 @@ class KeyboardService : InputMethodService() {
     // ------------------------------------------------------------------ Termux-Zustand
     private val termux: TermuxRunner by lazy { testTermux ?: TermuxClient(this) }
 
-    /** Was die Tastatur zuletzt selbst getippt hat (für Kürzel; nie Text, den die App vorgibt). */
+    /** Was der Nutzer zuletzt selbst getippt hat (für Kürzel; nie Text aus Apps, Dateien oder Skripten). */
     private val typedBuffer = StringBuilder()
+
+    /** Zählt jedes Eingabefeld, das Android meldet. Eine eigene Kennung dafür gibt es nicht. */
+    private var inputSession = 0
 
     /** Laufende Termux-Aufrufe und der Name des letzten, für die Statuszeile. */
     private var termuxJobs = 0
@@ -437,8 +443,8 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    /** Tippt Text. Ist das Feld leer und die Signatur fällig, kommt sie davor. */
-    private fun type(text: String) {
+    /** Setzt Text ein. Ist das Feld leer und die Signatur fällig, kommt sie davor. */
+    private fun insertText(text: String) {
         val ic = currentInputConnection ?: return
         if (!isSensitiveField() && isFieldEmpty()) {
             store.takeDueSignature()?.let {
@@ -448,6 +454,11 @@ class KeyboardService : InputMethodService() {
         }
         ic.commitText(text, 1)
         fieldHadText = true
+    }
+
+    /** Vom Nutzer getippt. Nur das zählt für Kürzel. */
+    private fun type(text: String) {
+        insertText(text)
         typedBuffer.append(text)
         if (typedBuffer.length > 80) typedBuffer.delete(0, typedBuffer.length - 80)
     }
@@ -524,7 +535,7 @@ class KeyboardService : InputMethodService() {
     }
 
     /**
-     * Tippt zuvor gewählte Dateien ein, sobald die App, aus der 📁 kam, wieder ein Eingabefeld
+     * Setzt zuvor gewählte Dateien ein, sobald die App, aus der 📁 kam, wieder ein Eingabefeld
      * hat. Das klappt auch, wenn die Tastatur dabei noch nicht sichtbar ist.
      */
     internal fun insertPendingFile(info: EditorInfo?) {
@@ -534,7 +545,7 @@ class KeyboardService : InputMethodService() {
         // Dateiinhalt gehört nie in ein Passwortfeld. Er wartet, bis ein normales Feld kommt.
         if (isSensitiveField()) return
         FileBridge.take(info.packageName)?.let { text ->
-            type(text)
+            insertText(text)
             updateAutoCap()
         }
         FileBridge.takeAttachments(info.packageName)?.let { list ->
@@ -646,36 +657,71 @@ class KeyboardService : InputMethodService() {
             toast("Termux-Aktionen sind in Passwortfeldern gesperrt.")
             return
         }
-        val selected = ic.getSelectedText(0)?.toString()
-        val (mode, input) = if (!selected.isNullOrEmpty()) {
-            TermuxMode.SELECTION to selected
-        } else {
-            TermuxMode.FIELD to (fullFieldText() ?: return)
+        val target = readTarget(if (ic.getSelectedText(0).isNullOrEmpty()) TermuxMode.FIELD else TermuxMode.SELECTION)
+        if (target == null) {
+            toast("Feld nicht vollständig lesbar. Bitte den Text markieren, dann ▶.")
+            return
         }
-        if (input.length > TermuxLogic.MAX_INPUT) {
+        if (target.original.length > TermuxLogic.MAX_INPUT) {
             toast("Zu viel Text für Termux (höchstens ${TermuxLogic.MAX_INPUT / 1000}.000 Zeichen).")
             return
         }
-        val target = targetFor(mode, input)
-        startTermux(name, TermuxLogic.actionCommand(name), input) { applyTermuxResult(target, it) }
+        startTermux(name, TermuxLogic.actionCommand(name), target.original) { applyTermuxResult(target, it) }
     }
 
     /** Kürzel vor dem Cursor, das der Nutzer gerade selbst getippt hat, oder null. */
-    private fun pendingTrigger(): String? {
+    private fun pendingTrigger(): TermuxTarget? {
         if (!store.termuxEnabled || !store.termuxTriggers || isSensitiveField()) return null
         val before = currentInputConnection?.getTextBeforeCursor(48, 0) ?: return null
-        return TermuxLogic.findTrigger(before, typedBuffer)
+        val token = TermuxLogic.findTrigger(before, typedBuffer) ?: return null
+        return readTarget(TermuxMode.TRIGGER, ";;$token")
     }
 
-    private fun runTrigger(token: String) {
-        // Erwartet vor dem Cursor: das Kürzel und das eben getippte Leerzeichen.
-        val target = targetFor(TermuxMode.TRIGGER, ";;$token ")
-        startTermux(";;$token", TermuxLogic.triggerCommand(token), null) { applyTermuxResult(target, it) }
+    /** [typed]: das Kürzel, wie es vor dem Leerzeichen dastand. Ersetzt wird beides zusammen. */
+    private fun runTrigger(typed: TermuxTarget) {
+        val token = typed.original.removePrefix(";;")
+        val target = typed.copy(original = "${typed.original} ")
+        startTermux(typed.original, TermuxLogic.triggerCommand(token), null) { applyTermuxResult(target, it) }
     }
 
-    private fun targetFor(mode: TermuxMode, original: String) = TermuxTarget(
-        currentInputEditorInfo?.packageName, currentInputEditorInfo?.fieldId ?: 0, mode, original
-    )
+    /**
+     * Liest das Ziel eines Aufrufs, so wie es jetzt im Feld steht: beim Start und noch einmal vor
+     * dem Einsetzen. Null, wenn die App es nicht eindeutig hergibt. [trigger]: was bei
+     * [TermuxMode.TRIGGER] direkt vor dem Cursor stehen muss.
+     */
+    private fun readTarget(mode: TermuxMode, trigger: String = ""): TermuxTarget? {
+        val ic = currentInputConnection ?: return null
+        val before = ic.getTextBeforeCursor(READ_LIMIT, 0)?.toString() ?: return null
+        val selected = ic.getSelectedText(0)?.toString().orEmpty()
+        val (original, place) = when (mode) {
+            TermuxMode.SELECTION -> selected to before
+            TermuxMode.FIELD -> (completeFieldText(ic, before, selected) ?: return null) to ""
+            TermuxMode.TRIGGER -> {
+                // Eine Markierung hinter dem Kürzel würde beim Einsetzen mit überschrieben.
+                if (selected.isNotEmpty() || !before.endsWith(trigger)) return null
+                trigger to before.removeSuffix(trigger)
+            }
+        }
+        val info = currentInputEditorInfo
+        return TermuxTarget(info?.packageName, info?.fieldId ?: 0, inputSession, mode, original, place)
+    }
+
+    /**
+     * Ganzer Text des Felds, aber nur, wenn er sicher vollständig ist, sonst null. Eine App darf
+     * einen Ausschnitt liefern, auch ohne es zu melden (`hintMaxChars` ist nur eine Bitte). Deshalb
+     * muss er sich mit dem Text rund um den Cursor decken.
+     */
+    private fun completeFieldText(ic: InputConnection, before: String, selected: String): String? {
+        val extract = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = READ_LIMIT }, 0)
+        val text = extract?.text?.toString() ?: return null
+        // Teiländerung: Anfang und Ende gesetzt. Beim ganzen Text steht der Anfang auf -1 (das Ende
+        // nicht immer); manche Editoren setzen beides nie, also 0. Dann entscheidet der Vergleich.
+        val partial = extract.partialStartOffset >= 0 && extract.partialEndOffset > 0
+        if (extract.startOffset != 0 || partial) return null
+        if (text.length > TermuxLogic.MAX_INPUT) return text // Zu lang für Termux, vollständig oder nicht.
+        val after = ic.getTextAfterCursor(READ_LIMIT, 0) ?: return null
+        return text.takeIf { it == "$before$selected$after" }
+    }
 
     private fun startTermux(label: String, args: List<String>, stdin: String?, done: (TermuxResult) -> Unit) {
         termuxJobs++
@@ -688,66 +734,68 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    /** Setzt das Ergebnis nur ein, wenn sich App, Feld und Text seit dem Start nicht geändert haben. */
+    /** Setzt das Ergebnis nur ein, wenn das Ziel noch genau so dasteht wie beim Start. */
     private fun applyTermuxResult(target: TermuxTarget, result: TermuxResult) {
         if (!result.success) {
             toast(TermuxLogic.describeFailure(result))
             return
         }
         val text = TermuxLogic.normalizeOutput(result.stdout)
-        if (text.isBlank() && target.mode != TermuxMode.TRIGGER && target.original.isNotBlank()) {
+        // Ein Kürzel darf bewusst nur Leerraum liefern (Tabulator), aber nicht gar nichts.
+        val nothing = if (target.mode == TermuxMode.TRIGGER) text.isEmpty() else text.isBlank()
+        if (nothing && target.original.isNotBlank()) {
             toast("Das Skript hat nichts ausgegeben. Der Text bleibt unverändert.")
             return
         }
         if (result.stdoutTruncated) toast("Ausgabe gekürzt (Termux liefert höchstens 100 KB).")
 
         val ic = currentInputConnection
-        val info = currentInputEditorInfo
-        val current = when (target.mode) {
-            TermuxMode.SELECTION -> ic?.getSelectedText(0)?.toString()
-            TermuxMode.FIELD -> fullFieldText()
-            TermuxMode.TRIGGER -> ic?.getTextBeforeCursor(target.original.length, 0)?.toString()
-        }
-        if (ic == null || isSensitiveField() ||
-            !TermuxLogic.canApply(target, info?.packageName, info?.fieldId ?: 0, current)
-        ) {
-            copyToClipboard(text)
-            toast("Der Text hat sich inzwischen geändert. Das Ergebnis liegt in der Zwischenablage.")
+        if (ic == null || isSensitiveField() || readTarget(target.mode, target.original) != target) {
+            copyToClipboard(text, "das Feld hat sich geändert")
             return
         }
-        ic.beginBatchEdit()
         when (target.mode) {
             TermuxMode.SELECTION -> ic.commitText(text, 1)
             TermuxMode.FIELD -> if (target.original.isEmpty()) {
-                type(text)
-            } else {
-                ic.setSelection(0, target.original.length)
-                ic.commitText(text, 1)
+                insertText(text)
+            } else if (!replaceWholeField(ic, target.original, text)) {
+                copyToClipboard(text, "die App lehnt das Ersetzen ab")
+                return
             }
             TermuxMode.TRIGGER -> {
+                ic.beginBatchEdit()
                 ic.deleteSurroundingText(target.original.length, 0)
                 ic.commitText("$text ", 1)
+                ic.endBatchEdit()
             }
         }
-        ic.endBatchEdit()
+        // Das Eingesetzte hat niemand getippt, es darf also kein Kürzel auslösen.
+        typedBuffer.setLength(0)
         fieldHadText = !isFieldEmpty()
         updateAutoCap()
     }
 
-    /** Ganzer Text des Felds (oder null, wenn die App ihn nicht herausgibt). */
-    private fun fullFieldText(): String? {
-        val ic = currentInputConnection ?: return null
-        val request = ExtractedTextRequest().apply { hintMaxChars = TermuxLogic.MAX_INPUT + 1 }
-        ic.getExtractedText(request, 0)?.text?.let { return it.toString() }
-        val before = ic.getTextBeforeCursor(TermuxLogic.MAX_INPUT + 1, 0) ?: return null
-        val selected = ic.getSelectedText(0) ?: ""
-        val after = ic.getTextAfterCursor(TermuxLogic.MAX_INPUT + 1, 0) ?: ""
-        return "$before$selected$after"
+    /**
+     * Ersetzt den ganzen Text, wenn die App ihn markieren lässt. Sonst bleibt das Feld, wie es war.
+     *
+     * Die Rückgabe von `setSelection` sagt auf dem Gerät nur, dass der Aufruf unterwegs ist. Ob die
+     * App ihn befolgt hat, zeigt erst die Markierung selbst. Kein `beginBatchEdit` darum herum:
+     * Compose-Apps markieren dann erst am Ende.
+     */
+    private fun replaceWholeField(ic: InputConnection, original: String, text: String): Boolean {
+        val start = ic.getTextBeforeCursor(READ_LIMIT, 0)?.length ?: return false
+        val end = start + (ic.getSelectedText(0)?.length ?: 0)
+        val selected = ic.setSelection(0, original.length) && ic.getSelectedText(0)?.toString() == original
+        // Bei Ablehnung Cursor zurück: Eine halbe Markierung würde der nächste Buchstabe überschreiben.
+        if (selected) ic.commitText(text, 1) else ic.setSelection(start, end)
+        return selected
     }
 
-    private fun copyToClipboard(text: String) {
+    /** Der Ort steht vorn: Android zeigt von einer Meldung nur zwei Zeilen. */
+    private fun copyToClipboard(text: String, reason: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("Termux", text))
+        toast("Ergebnis in der Zwischenablage, $reason.")
     }
 
     private fun toast(message: String) {
@@ -791,6 +839,9 @@ class KeyboardService : InputMethodService() {
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        // Auch bei restarting: So melden Browser und Compose-Apps den Wechsel zu einem anderen Feld.
+        // onStartInputView zählt nicht mit, denn das kommt auch beim bloßen Wieder-Einblenden.
+        inputSession++
         typedBuffer.setLength(0)
         insertPendingFile(attribute)
     }

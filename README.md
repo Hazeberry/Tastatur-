@@ -229,10 +229,15 @@ die Skripte in Termux (`nano`) oder mit jedem Editor über den Dateidialog (Spei
 - Ausgeführt werden nur Dateien aus `~/.tastatur/`, deren Namen die Tastatur prüft. Getippter
   Text wird nie zu einem Befehl, er geht nur als stdin bzw. als Kürzel-Argument an dein Skript.
 - Kürzel lösen nur aus, wenn du sie gerade selbst getippt hast, nicht durch Text, den eine App
-  vorgibt. Das Beispiel-Rechenkürzel nimmt nur Zahlen und Rechenzeichen an.
-- Das Ergebnis wird nur eingesetzt, wenn App, Feld und Text noch genau so sind wie beim Start.
-  Hast du inzwischen weitergetippt, landet es in der **Zwischenablage**.
-- Gibt ein Skript nichts aus, bleibt dein Text unverändert (nie versehentlich gelöscht).
+  vorgibt oder der aus einer Datei oder einem Skript stammt. Das Beispiel-Rechenkürzel nimmt nur
+  Zahlen und Rechenzeichen an.
+- Das Ergebnis wird nur eingesetzt, wenn Feld, Text und Markierung noch genau so sind wie beim
+  Start. Hast du inzwischen weitergetippt, etwas anderes markiert oder das Feld verlassen (auch
+  wenn du danach zurückkommst), landet es in der **Zwischenablage**.
+- Das ganze Feld bearbeitet eine Aktion nur, wenn die App seinen Text nachweislich vollständig
+  herausgibt. Sonst startet sie nicht; markiere dann den Text, den das Skript bekommen soll.
+- Gibt ein Skript nichts aus, bleibt dein Text unverändert (nie versehentlich gelöscht). Auch ein
+  Kürzel bleibt dann stehen, samt dem Leerzeichen dahinter.
 - Höchstens 100.000 Zeichen gehen an Termux; Termux liefert höchstens 100 KB zurück.
 
 **Wichtig:** Die Tastatur selbst hat keine Internet-Berechtigung, Termux schon. Ruft ein Skript

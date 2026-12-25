@@ -46,11 +46,6 @@ class TermuxLogicTest {
         assertEquals("a\nb", TermuxLogic.normalizeOutput("a\nb\n"))
         assertEquals("a\n", TermuxLogic.normalizeOutput("a\n\n"))
         assertEquals("a", TermuxLogic.normalizeOutput("a\r\n"))
-        val t = TermuxTarget("com.chat", 7, TermuxMode.FIELD, "hallo")
-        assertTrue(TermuxLogic.canApply(t, "com.chat", 7, "hallo"))
-        assertFalse(TermuxLogic.canApply(t, "com.chat", 7, "hallo!"))
-        assertFalse(TermuxLogic.canApply(t, "com.other", 7, "hallo"))
-        assertFalse(TermuxLogic.canApply(t, "com.chat", 8, "hallo"))
     }
 
     @Test

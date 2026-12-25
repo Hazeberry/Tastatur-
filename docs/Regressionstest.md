@@ -2,6 +2,8 @@
 
 Der Testlauf vom 29. November 2026 überprüfte die Abnahmekriterien aus dem Handoff auf `main` bei `db5f24c`. Seit dem Review-Stand `7158908` hatte sich ausschließlich das Handoff-Dokument geändert. [Handoff.md](../Handoff.md) · [Getesteter Commit](https://github.com/Hazeberry/Tastatur-/tree/db5f24c483eec815001c23d3bd30ff84907ecc37)
 
+Nachtrag: Die sechs Fehler sind inzwischen behoben, und die Zusatztests gehören zu `TermuxAndroidTest`. Der siebte heißt dort `emptyShortcutOutputKeepsShortcutAndSpace`, weil das Kürzel bei leerer Ausgabe jetzt stehen bleibt. Der Rest dieses Dokuments beschreibt den Stand `db5f24c`.
+
 ## Testlauf
 
 Mit Java 17, Gradle 8.7 und Android SDK 34 bestanden alle 85 vorhandenen Tests. Der Debug-Build war erfolgreich und `apksigner verify` bestätigte die APK-Signatur.

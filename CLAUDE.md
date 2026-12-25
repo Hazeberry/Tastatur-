@@ -31,8 +31,9 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
 ### Tastatur und Signatur
 - `KeyboardService` (InputMethodService): komplette UI programmatisch (keine XML-Layouts),
   Signatur-Logik, Erkennung "Nachricht gesendet" (Feld war gefüllt und ist jetzt leer, siehe
-  `onUpdateSelection`). Alles Getippte läuft über `type()`, das bei leerem Feld eine fällige
-  Signatur voranstellt; Passwortfelder (`isSensitiveField`) sind überall ausgenommen.
+  `onUpdateSelection`). Alles Getippte läuft über `type()`, Text aus Dateien und Skripten über
+  `insertText()`; beide stellen bei leerem Feld eine fällige Signatur voran. Passwortfelder
+  (`isSensitiveField`) sind überall ausgenommen.
 - `SignatureStore`: alle Einstellungen in SharedPreferences. `TaskerReceiver`: Broadcast-API,
   Signatur ändern nur mit Token. `SettingsActivity`: Einrichtung, UI ebenfalls programmatisch;
   speichert beim Verlassen alle Felder, die Signatur aber nur, wenn sie dort geändert wurde
@@ -55,7 +56,7 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
    "Einfügen" oder "In Zwischenablage"); ohne Vorschau (`filePreview = false`) wird sofort mit
    `lastQuery` eingefügt. Erst "Einfügen" legt den Text in die `FileBridge`, und erst dann wird
    `lastQuery` gespeichert. Die Signatur kommt danach automatisch davor, weil das Einfügen über
-   `type()` läuft.
+   `insertText()` läuft.
    - Lassen sich Dateien abwählen (`canDeselect`), wird jede bis zur Höchstlänge gelesen. Verteilt
      wird erst in `FileCompose.fit`, damit eine abgewählte Datei Platz schafft. Die Hinweise auf
      Gekürztes und Fehlendes entstehen in `FileCompose.notes` aus den `Part`s.
@@ -64,7 +65,7 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
      alles) und höchstens zwei Knöpfe (drei brechen auf kleinen Handys um und verschwinden).
 4. Ergebnis geht an `FileBridge` (Singleton im selben Prozess, nur im Speicher, verfällt nach
    3 Minuten, gilt nur für das Ziel-Paket).
-5. `KeyboardService.onStartInput` -> `insertPendingFile`: Text per `type()` (Signatur greift),
+5. `KeyboardService.onStartInput` -> `insertPendingFile`: Text per `insertText()` (Signatur greift),
    Anhänge per `commitContent` nur, wenn das Feld den MIME-Typ annimmt.
    Alternativ "Teilen" direkt an die Ziel-App (`<queries>` im Manifest für die Sichtbarkeit).
 6. Anhänge liegen als Kopie im Cache und werden über `AttachmentProvider` bereitgestellt
@@ -79,10 +80,19 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
 - `TermuxLogic` ist Android-frei: Konvention `~/.tastatur/aktionen/<name>` (stdin -> stdout) und
   `~/.tastatur/kuerzel <kürzel>`, Namensprüfung, Kürzel-Erkennung, Fehlertexte und das
   Einrichtungsskript (`SETUP_SCRIPT`, ein Kotlin-Rohstring: `$` als `${'$'}` schreiben).
-- `KeyboardService`: Ergebnis wird nur eingesetzt, wenn Paket, `fieldId` und Text unverändert sind
-  (`TermuxTarget` + `canApply`), sonst Zwischenablage. Kürzel lösen nur aus, wenn sie in
-  `typedBuffer` (von der Tastatur selbst getippt) stehen. Leere Ausgabe ersetzt nie Text.
-  Passwortfelder sind gesperrt. Die Funktion ist standardmäßig aus (`SignatureStore.termuxEnabled`).
+- `KeyboardService.readTarget` liest das Ziel beim Start und noch einmal vor dem Einsetzen. Nur wenn
+  beide `TermuxTarget` gleich sind, kommt das Ergebnis ins Feld, sonst in die Zwischenablage.
+  - `inputSession` zählt jedes `onStartInput`, auch mit `restarting = true`: So melden Browser und
+    Compose den Wechsel zu einem anderen Feld, und die `fieldId` ist dort für alle Felder gleich.
+  - Das ganze Feld nur mit nachweislich vollständigem Auszug (`completeFieldText`), sonst startet
+    nichts.
+  - `setSelection` meldet auf dem Gerät immer Erfolg. Deshalb die Markierung zurücklesen, und zwar
+    außerhalb von `beginBatchEdit` (Compose wendet Änderungen darin erst am Ende an).
+- Kürzel lösen nur aus, wenn sie in `typedBuffer` stehen (nur was über `type()` lief). Leere Ausgabe
+  ersetzt nie Text, auch kein Kürzel. Passwortfelder sind gesperrt. Die Funktion ist standardmäßig
+  aus (`SignatureStore.termuxEnabled`).
+- Meldungen (Toasts) kurz halten und mit dem Wichtigsten beginnen: Ab Android 12 zeigt das System
+  nur zwei Zeilen, das sind rund 65 Zeichen.
 - Die Tastatur greift nie direkt auf Termux-Dateien oder Shared Storage zu (keine
   Speicher-Berechtigung); alles läuft über Befehle in Termux.
 
@@ -133,7 +143,8 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
 - Termux: `TermuxLogicTest` führt das echte `SETUP_SCRIPT` mit bash in einem Temp-Home aus und
   ruft die Beispielaktionen und Kürzel auf (wird ohne bash übersprungen). `TermuxAndroidTest`
   ersetzt Termux über `KeyboardService.testTermux` und simuliert das Eingabefeld mit einer
-  Proxy-`InputConnection` (Text, Cursor, Markierung).
+  Proxy-`InputConnection` (`FakeEditor`: Text, Cursor, Markierung). Schwierige Apps lassen sich dort
+  einstellen: abgelehnte Markierung, unvollständiger Auszug, aufgeschobene Änderungen wie bei Compose.
 - Nicht automatisch testbar: Tesseract zur Laufzeit (native Bibliothek), echtes Verhalten
   fremder Apps bei `commitContent`/Teilen und das Zusammenspiel mit einem echten Termux.
 - Achtung in Kotlin-Testquellen: `\uXXXX` wird auch in Rohstrings (`"""..."""`) als Unicode-Escape

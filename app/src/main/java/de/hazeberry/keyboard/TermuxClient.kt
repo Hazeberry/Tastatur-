@@ -31,8 +31,9 @@ class TermuxClient(context: Context) : TermuxRunner {
 
     override fun run(label: String, args: List<String>, stdin: String?, callback: (TermuxResult) -> Unit) {
         val id = nextId.incrementAndGet()
-        pending[id] = callback
-        main.postDelayed({ deliver(id, TermuxResult.failure("Termux hat nicht rechtzeitig geantwortet.")) }, TermuxLogic.TIMEOUT_MS)
+        val timeout = Runnable { deliver(id, TermuxResult.failure("Termux hat nicht rechtzeitig geantwortet.")) }
+        pending[id] = Call(callback, timeout)
+        main.postDelayed(timeout, TermuxLogic.TIMEOUT_MS)
 
         if (!isInstalled(app)) return fail(id, "Termux ist nicht installiert.")
         if (!hasPermission(app)) {
@@ -71,6 +72,9 @@ class TermuxClient(context: Context) : TermuxRunner {
         main.post { deliver(id, TermuxResult.failure(message)) }
     }
 
+    /** Ein offener Aufruf: wohin mit dem Ergebnis, und die Zeitüberschreitung, die danach entfällt. */
+    private class Call(val callback: (TermuxResult) -> Unit, val timeout: Runnable)
+
     companion object {
         const val PERMISSION = "com.termux.permission.RUN_COMMAND"
         const val ACTION_RUN_COMMAND = "com.termux.RUN_COMMAND"
@@ -86,11 +90,13 @@ class TermuxClient(context: Context) : TermuxRunner {
 
         private val main = Handler(Looper.getMainLooper())
         private val nextId = AtomicInteger((System.currentTimeMillis() and 0xFFFF).toInt())
-        private val pending = ConcurrentHashMap<Int, (TermuxResult) -> Unit>()
+        private val pending = ConcurrentHashMap<Int, Call>()
 
         /** Liefert das Ergebnis aus; spätere Ergebnisse für dieselbe Nummer werden verworfen. */
         fun deliver(id: Int, result: TermuxResult) {
-            pending.remove(id)?.invoke(result)
+            val call = pending.remove(id) ?: return
+            main.removeCallbacks(call.timeout)
+            call.callback(result)
         }
 
         fun isInstalled(context: Context): Boolean = try {
