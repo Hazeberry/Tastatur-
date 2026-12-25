@@ -27,22 +27,16 @@ Excel, Bilder, ZIP ...) direkt in den Chat einfügen oder Dateien anhängen.
 - Passwortfelder werden nie gezählt und nie mit einer Signatur versehen
 - Hell/Dunkel folgt dem System
 
-## APK herunterladen
+## APK mit GitHub Actions bauen
 
-Ein eigenes Repository brauchst du dafür nicht. GitHub baut die APK hier von selbst, bei jedem
-Push auf `main` und bei jedem Pull Request.
+1. Neues Repository auf GitHub anlegen und den Inhalt dieses Ordners hochladen (auf `main`).
+2. Im Repository auf **Actions** gehen. Der Workflow **Build APK** läuft bei jedem Push.
+   Manuell starten: Actions > Build APK > Run workflow.
+3. Nach dem Lauf unter **Artifacts** die Datei `hazeberry-keyboard-debug-apk` herunterladen
+   und entpacken.
+4. Optional: Einen Tag `v1.0.0` pushen, dann hängt der Workflow die APK an ein GitHub-Release.
 
-1. Im Browser bei GitHub anmelden. Ohne Anmeldung lässt sich die Datei nicht herunterladen.
-2. In diesem Repository **Actions** öffnen und den obersten Lauf mit grünem Haken antippen, bei
-   dem `main` steht. Um eine Änderung vor dem Zusammenführen zu testen, stattdessen den Lauf
-   ihres Pull Requests nehmen.
-3. Ganz unten unter **Artifacts** auf `hazeberry-keyboard-debug-apk` tippen und die
-   heruntergeladene ZIP-Datei entpacken. Darin liegt die APK.
-
-GitHub löscht diese Dateien nach 90 Tagen. Einen neuen Lauf startest du mit Actions > Build APK >
-Run workflow. Ein Tag wie `v1.0.0` hängt die APK zusätzlich an ein GitHub-Release.
-
-Selbst bauen geht mit Android Studio (Ordner öffnen) oder mit `gradle assembleDebug`
+Lokal geht es mit Android Studio (Ordner öffnen) oder mit `gradle assembleDebug`
 (Gradle 8.7, JDK 17). Tests: `gradle testDebugUnitTest`.
 
 ## Installieren und einrichten
