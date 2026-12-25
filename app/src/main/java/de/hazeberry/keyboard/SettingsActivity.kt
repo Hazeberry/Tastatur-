@@ -39,6 +39,9 @@ class SettingsActivity : Activity() {
     private lateinit var counterStatus: TextView
     private lateinit var enabledSwitch: Switch
     private lateinit var signatureField: EditText
+
+    /** Signatur, wie sie zuletzt geladen oder gespeichert wurde, siehe [saveValues]. */
+    private var knownSignature = ""
     private lateinit var messagesField: EditText
     private lateinit var minutesField: EditText
     private lateinit var hapticsSwitch: Switch
@@ -61,6 +64,7 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        loadSignature()
         refreshStatus()
     }
 
@@ -126,6 +130,7 @@ class SettingsActivity : Activity() {
 
         page.addView(button("Speichern") {
             saveValues()
+            loadSignature()
             refreshStatus()
             Toast.makeText(this, "Gespeichert", Toast.LENGTH_SHORT).show()
         })
@@ -333,10 +338,15 @@ class SettingsActivity : Activity() {
         termuxSwitch.isChecked = store.termuxEnabled
         termuxTriggerSwitch.isChecked = store.termuxTriggers
         termuxActionField.setText(store.termuxAction)
-        signatureField.setText(store.signature)
+        loadSignature()
         messagesField.setText(store.messageInterval.toString())
         minutesField.setText(store.minuteInterval.toString())
         tokenField.setText(store.taskerToken)
+    }
+
+    private fun loadSignature() {
+        knownSignature = store.signature.trim()
+        if (signatureField.text.toString().trim() != knownSignature) signatureField.setText(knownSignature)
     }
 
     private fun saveValues() {
@@ -348,7 +358,13 @@ class SettingsActivity : Activity() {
         store.termuxEnabled = termuxSwitch.isChecked
         store.termuxTriggers = termuxTriggerSwitch.isChecked
         store.termuxAction = termuxActionField.text.toString().trim().ifEmpty { "standard" }
-        store.signature = signatureField.text.toString().trim()
+        // Nur speichern, wenn sie hier geändert wurde. Tasker kann sie setzen, während diese Seite
+        // offen ist oder im Hintergrund liegt; sonst käme beim Verlassen die alte zurück.
+        val signature = signatureField.text.toString().trim()
+        if (signature != knownSignature) {
+            store.signature = signature
+            knownSignature = signature
+        }
         store.messageInterval = messagesField.text.toString().toIntOrNull() ?: 0
         store.minuteInterval = minutesField.text.toString().toIntOrNull() ?: 0
         store.taskerToken = tokenField.text.toString().trim()

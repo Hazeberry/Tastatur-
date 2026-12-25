@@ -36,7 +36,9 @@ import android.widget.Toast
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
+import java.lang.ref.WeakReference
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -73,7 +75,8 @@ class FilePickerActivity : Activity() {
     @Volatile
     private var waiting: CountDownLatch? = null
 
-    private val workDir: File by lazy { File(cacheDir, "picker").apply { mkdirs() } }
+    /** Je Aufruf ein eigener Ordner: Ein abgelöster Dateidialog räumt am Ende nur seinen auf. */
+    private val workDir: File by lazy { File(File(cacheDir, WORK_DIR), UUID.randomUUID().toString()).apply { mkdirs() } }
 
     private val progress = object : Progress {
         override fun step(message: String) {
@@ -83,13 +86,14 @@ class FilePickerActivity : Activity() {
     }
 
     private val reader: DocumentReader by lazy {
-        DocumentReader(workDir, PdfText, ocrEngine ?: TesseractOcr(this), progress)
+        DocumentReader(workDir, PdfText, ocrEngine ?: TesseractOcr(this, workDir), progress)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SignatureStore(this)
         targetPackage = intent.getStringExtra(EXTRA_PACKAGE)
+        latest = WeakReference(this)
         acceptedMimes = intent.getStringArrayExtra(EXTRA_MIME_TYPES) ?: emptyArray()
 
         // Nach einem Neustart des Prozesses ist das Ergebnis ohnehin verloren.
@@ -98,7 +102,7 @@ class FilePickerActivity : Activity() {
             return
         }
         PdfText.init(this)
-        workDir.listFiles()?.forEach { it.delete() }
+        File(cacheDir, WORK_DIR).deleteRecursively()
         AttachmentProvider.cleanup(this)
         if (intent.getBooleanExtra(EXTRA_NO_PICKER, false)) return
 
@@ -153,7 +157,7 @@ class FilePickerActivity : Activity() {
                 val message = "Unerwarteter Fehler (${e.message ?: e.javaClass.simpleName})."
                 onMain { deliver(listOf(Part("Dateien", null, problem = message))) }
             } finally {
-                workDir.listFiles()?.forEach { it.delete() }
+                workDir.deleteRecursively()
             }
         }
     }
@@ -867,6 +871,16 @@ class FilePickerActivity : Activity() {
         internal const val EXTRA_NO_PICKER = "de.hazeberry.keyboard.extra.NO_PICKER"
 
         private const val REQUEST_PICK = 1
+        private const val WORK_DIR = "picker"
+
+        /** Der zuletzt geöffnete Dateidialog. */
+        private var latest = WeakReference<FilePickerActivity>(null)
+
+        /** Ist für diese App noch ein Dateidialog offen, vielleicht im Hintergrund? */
+        fun isOpenFor(packageName: String?): Boolean {
+            val open = latest.get() ?: return false
+            return !open.isFinishing && !open.isDestroyed && open.targetPackage == packageName
+        }
 
         /** Höchstens so viele Zeichen werden insgesamt eingefügt. */
         const val MAX_CHARS = 100_000

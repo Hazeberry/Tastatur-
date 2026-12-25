@@ -17,13 +17,13 @@ import kotlin.math.sqrt
  * Texterkennung (OCR) mit Tesseract, komplett auf dem Gerät. Sprachdaten für Deutsch und
  * Englisch liegen in der App (assets/tessdata, "tessdata_fast", Apache-2.0).
  *
- * Für eingescannte PDF-Seiten rendert Androids PdfRenderer die Seite als Bild.
+ * Für eingescannte PDF-Seiten rendert Androids PdfRenderer die Seite als Bild. In [workDir] liegt
+ * dabei kurz eine entschlüsselte Kopie, wenn das PDF ein Passwort hat.
  */
-class TesseractOcr(context: Context) : OcrEngine {
+class TesseractOcr(context: Context, private val workDir: File) : OcrEngine {
 
     private val app = context.applicationContext
     private val dataDir = File(app.filesDir, "tesseract")
-    private val workDir = File(app.cacheDir, "picker")
 
     /** Kopiert die Sprachdaten beim ersten Mal (oder nach einem Update) aus der App. */
     private fun ensureData() {

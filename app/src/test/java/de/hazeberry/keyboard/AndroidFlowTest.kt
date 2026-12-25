@@ -820,6 +820,58 @@ class AndroidFlowTest {
         assertTrue(!FileBridge.hasPending())
     }
 
+    /** Drückt 📁 in dieser App: Verwirft die Tastatur dabei einen Dateidialog, der noch offen ist? */
+    private fun filesKeyStartsFresh(pkg: String): Boolean {
+        keyboardWith(editor(pkg), Recorder()).openFilePicker()
+        val intent = shadowOf(context).nextStartedActivity
+        assertEquals(pkg, intent.getStringExtra(FilePickerActivity.EXTRA_PACKAGE))
+        assertTrue(intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        return intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK != 0
+    }
+
+    @Test
+    fun filesKeyInAnotherAppReplacesTheOpenPicker() {
+        val activity = launch(write("a.txt", "Alpha")) // aus com.example.chat
+        val preview = waitForDialog("1 Datei bereit")
+        assertTrue(!filesKeyStartsFresh("com.example.chat")) // kommt zurück, wie er war
+        assertTrue(filesKeyStartsFresh("com.other"))
+        preview.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        idleUntil("fertig") { activity.isFinishing }
+        assertTrue(filesKeyStartsFresh("com.example.chat"))
+    }
+
+    @Test
+    fun replacedPickerLeavesTheFilesOfTheNewOneAlone() {
+        fun readers() = Thread.getAllStackTraces().keys.count { it.name == "file-reader" }
+        /** Texterkennung, die wartet und dann nachsieht, ob ihre Datei noch da ist. */
+        class Slow : OcrEngine {
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            override fun image(file: File, progress: Progress): String {
+                started.countDown()
+                release.await()
+                return if (file.exists()) "Text" else "Datei fehlt"
+            }
+            override fun pdfPages(file: File, password: String?, pages: List<Int>, progress: Progress, onPage: (Int, String) -> Boolean) {}
+        }
+        val before = readers()
+        val first = Slow().also { FilePickerActivity.ocrEngine = it }
+        val old = launch(write("alt.png", PNG))
+        idleUntil("erste Texterkennung") { first.started.count == 0L }
+        old.finish()
+
+        val second = Slow().also { FilePickerActivity.ocrEngine = it }
+        launch(write("neu.png", PNG))
+        idleUntil("zweite Texterkennung") { second.started.count == 0L }
+        first.release.countDown()
+        idleUntil("erste aufgeräumt") { readers() == before + 1 }
+        second.release.countDown()
+        assertEquals("[Datei: neu.png]\nText", waitForDialog("1 Datei bereit").view<TextView>("preview").text.toString())
+        // Danach bleibt nichts liegen.
+        idleUntil("zweite aufgeräumt") { readers() == before }
+        assertEquals(emptyList<String>(), File(context.cacheDir, "picker").list().orEmpty().toList())
+    }
+
     @Test
     fun keyboardCommitsAcceptedAttachmentsOnly() {
         val img = AttachmentProvider.store(context, ByteArrayInputStream(byteArrayOf(1)), "a.png", "image/png")

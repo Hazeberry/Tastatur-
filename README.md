@@ -58,7 +58,8 @@ Lokal geht es mit Android Studio (Ordner öffnen) oder mit `gradle assembleDebug
    eingefügt oder die **Datei** angehängt werden soll. Sonst geht es direkt mit dem Text weiter.
 4. Bei einem Archiv erscheint eine Liste der enthaltenen Dateien. Lesbare sind angehakt (Bilder
    nicht, weil die Texterkennung dauert). Abwählen, was nicht rein soll (die oberste Zeile
-   schaltet alle um), dann **Einfügen**.
+   schaltet alle um), dann **Einfügen**. Wählst du ein Archiv zusammen mit anderen Dateien,
+   entfällt die Liste: Alles Lesbare außer Bildern kommt mit, und die Vorschau nennt, was fehlt.
 5. Ist eine Datei mit Passwort geschützt, fragt die Tastatur danach. Falsches Passwort: noch
    einmal fragen. "Überspringen" lässt die Datei weg. Das Passwort wird nicht gespeichert.
 6. Es erscheint die **Vorschau** (siehe "Abfragen und Vorschau"): Abfrage wählen, Dateien an-

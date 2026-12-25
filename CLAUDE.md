@@ -34,15 +34,20 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
   `onUpdateSelection`). Alles Getippte läuft über `type()`, das bei leerem Feld eine fällige
   Signatur voranstellt; Passwortfelder (`isSensitiveField`) sind überall ausgenommen.
 - `SignatureStore`: alle Einstellungen in SharedPreferences. `TaskerReceiver`: Broadcast-API,
-  Signatur ändern nur mit Token. `SettingsActivity`: Einrichtung, UI ebenfalls programmatisch.
+  Signatur ändern nur mit Token. `SettingsActivity`: Einrichtung, UI ebenfalls programmatisch;
+  speichert beim Verlassen alle Felder, die Signatur aber nur, wenn sie dort geändert wurde
+  (sonst ginge eine verloren, die Tasker inzwischen gesetzt hat).
 
 ### Datei-Taste 📁 (Ablauf über mehrere Dateien)
 1. `KeyboardService.openFilePicker` startet `FilePickerActivity` (durchsichtig, eigener Task) und
-   gibt `packageName` und `contentMimeTypes` des aktuellen Eingabefelds als Extras mit.
+   gibt `packageName` und `contentMimeTypes` des aktuellen Eingabefelds als Extras mit. Ist noch
+   ein Dateidialog offen, holt Android nur den nach vorn, ohne die neuen Extras. Gehört er zu einer
+   anderen App (`isOpenFor`), wird er deshalb per `FLAG_ACTIVITY_CLEAR_TASK` ersetzt.
 2. `FilePickerActivity` öffnet das Storage Access Framework (keine Speicher-Berechtigung) und
-   verarbeitet die Auswahl in **einem Hintergrund-Thread**. Rückfragen (Text oder Anhang,
-   Archiv-Auswahl, Passwort) laufen über `ask { answer -> Dialog }`: zeigt den Dialog auf dem
-   Main-Thread und blockiert den Worker per `CountDownLatch`. Abbruch -> `CancelledException`.
+   verarbeitet die Auswahl in **einem Hintergrund-Thread**, mit Zwischendateien in einem eigenen
+   Ordner je Aufruf (`workDir`). Rückfragen (Text oder Anhang, Archiv-Auswahl, Passwort) laufen
+   über `ask { answer -> Dialog }`: zeigt den Dialog auf dem Main-Thread und blockiert den Worker
+   per `CountDownLatch`. Abbruch -> `CancelledException`.
 3. Der Text wird in `FilePickerActivity.deliver` zusammengesetzt (`FileCompose.build`:
    `[Datei: name]`-Blöcke, Trennlinie, Abfrage; Abfrage-Vorlagen kommen aus
    `SignatureStore.queryTemplates`, ein Textformat mit `=== Name`-Zeilen, damit Markdown in den

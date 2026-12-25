@@ -2,6 +2,7 @@ package de.hazeberry.keyboard
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -120,6 +121,52 @@ class SettingsActivityTest {
     }
 
     // ------------------------------------------------------------------ Signatur
+
+    private fun taskerSets(text: String) {
+        store.taskerToken = "geheim"
+        TaskerReceiver().onReceive(
+            context,
+            Intent(TaskerReceiver.ACTION_SET_SIGNATURE)
+                .putExtra(TaskerReceiver.EXTRA_TOKEN, "geheim")
+                .putExtra(TaskerReceiver.EXTRA_TEXT, text)
+        )
+        assertEquals(text, store.signature)
+    }
+
+    @Test
+    fun signatureSetByTaskerSurvivesOpenSettings() {
+        store.signature = "Alt"
+        val settings = open()
+        val field = settings.field("Signatur (Ziel, Regeln, Stand)")
+
+        // Seite im Hintergrund: Beim Zurückkommen steht die neue im Feld.
+        settings.pause()
+        taskerSets("Von Tasker\n")
+        settings.resume()
+        assertEquals("Von Tasker", field.text.toString())
+        settings.pause()
+        assertEquals("Von Tasker\n", store.signature)
+
+        // Seite vorn: Verlassen oder "Speichern" schreibt die alte nicht zurück.
+        settings.resume()
+        taskerSets("Noch neuer")
+        click(settings.button("Speichern"))
+        assertEquals("Noch neuer", store.signature)
+        assertEquals("Noch neuer", field.text.toString())
+    }
+
+    @Test
+    fun editedSignatureIsSaved() {
+        store.signature = "Alt"
+        val settings = open()
+        settings.field("Signatur (Ziel, Regeln, Stand)").setText("  Selbst geändert \n")
+        settings.pause()
+        assertEquals("Selbst geändert", store.signature)
+        settings.resume()
+        settings.field("Signatur (Ziel, Regeln, Stand)").setText("")
+        settings.pause()
+        assertEquals("", store.signature)
+    }
 
     @Test
     fun exampleAsksBeforeOverwritingTheSignature() {
