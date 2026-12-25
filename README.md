@@ -238,7 +238,10 @@ die Skripte in Termux (`nano`) oder mit jedem Editor über den Dateidialog (Spei
   herausgibt. Sonst startet sie nicht; markiere dann den Text, den das Skript bekommen soll.
 - Gibt ein Skript nichts aus, bleibt dein Text unverändert (nie versehentlich gelöscht). Auch ein
   Kürzel bleibt dann stehen, samt dem Leerzeichen dahinter.
-- Höchstens 100.000 Zeichen gehen an Termux; Termux liefert höchstens 100 KB zurück.
+- Höchstens 100.000 Zeichen gehen an Termux. Zurück kommen höchstens rund 100.000 Zeichen, und nur
+  halb so viele, wenn das Skript auch etwas auf stderr ausgibt (`curl` zum Beispiel ohne `-s`). Von
+  einer längeren Ausgabe fehlt der Anfang; sie ersetzt deshalb keinen Text, sondern landet in der
+  Zwischenablage.
 
 **Wichtig:** Die Tastatur selbst hat keine Internet-Berechtigung, Termux schon. Ruft ein Skript
 einen Online-Dienst auf (z. B. eine KI-API), verlässt der Text das Handy. API-Schlüssel gehören

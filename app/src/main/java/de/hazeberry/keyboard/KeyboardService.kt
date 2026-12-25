@@ -747,7 +747,14 @@ class KeyboardService : InputMethodService() {
             toast("Das Skript hat nichts ausgegeben. Der Text bleibt unverändert.")
             return
         }
-        if (result.stdoutTruncated) toast("Ausgabe gekürzt (Termux liefert höchstens 100 KB).")
+        if (result.stdoutTruncated) {
+            // Termux behält nur das Ende. Ohne ihren Anfang darf die Ausgabe keinen Text ersetzen.
+            if (target.mode != TermuxMode.TRIGGER && target.original.isNotEmpty()) {
+                copyToClipboard(text, "der Anfang fehlt (zu lang)")
+                return
+            }
+            toast("Ausgabe zu lang für Termux, der Anfang fehlt.")
+        }
 
         val ic = currentInputConnection
         if (ic == null || isSensitiveField() || readTarget(target.mode, target.original) != target) {

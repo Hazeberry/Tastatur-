@@ -14,6 +14,7 @@ import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.InputConnection
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -41,8 +42,8 @@ class TermuxAndroidTest {
         override fun run(label: String, args: List<String>, stdin: String?, callback: (TermuxResult) -> Unit) {
             calls.add(Call(label, args, stdin, callback))
         }
-        fun answer(stdout: String, exit: Int = 0, stderr: String = "") =
-            calls.removeAt(0).callback(TermuxResult(stdout, stderr, exit, TermuxResult.RESULT_OK, null))
+        fun answer(stdout: String, exit: Int = 0, stderr: String = "", truncated: Boolean = false) =
+            calls.removeAt(0).callback(TermuxResult(stdout, stderr, exit, TermuxResult.RESULT_OK, null, truncated))
     }
 
     /** Ein Eingabefeld mit Text, Cursor und Markierung, wie eine App es der Tastatur zeigt. */
@@ -211,6 +212,30 @@ class TermuxAndroidTest {
         fake.answer("")
         assertEquals("wichtiger Text", editor.toString())
         assertTrue(ShadowToast.getTextOfLatestToast().contains("nichts ausgegeben"))
+    }
+
+    /** Termux schickt von zu langer Ausgabe nur das Ende. Damit darf kein Text ersetzt werden. */
+    @Test
+    fun truncatedOutputNeverReplacesText() {
+        val whole = FakeEditor("langer Text")
+        keyboard(whole).runAction("standard")
+        fake.answer("Ende A", truncated = true)
+        assertEquals("langer Text", whole.toString())
+        assertEquals("Ende A", clipboardText())
+
+        val selection = FakeEditor("langer Text").apply { start = 7 }
+        keyboard(selection).runAction("standard")
+        fake.answer("Ende B", truncated = true)
+        assertEquals("langer Text", selection.toString())
+        assertEquals("Ende B", clipboardText())
+        assertTrue(ShadowToast.getTextOfLatestToast().contains("der Anfang fehlt"))
+
+        // Ins leere Feld geht nichts verloren, also einsetzen und nur Bescheid sagen.
+        val empty = FakeEditor("")
+        keyboard(empty).runAction("vorlage")
+        fake.answer("Ende C", truncated = true)
+        assertEquals("Ende C", empty.toString())
+        assertTrue(ShadowToast.getTextOfLatestToast().contains("der Anfang fehlt"))
     }
 
     @Test
@@ -610,6 +635,26 @@ class TermuxAndroidTest {
         assertNotNull(result)
         assertTrue(result!!.success)
         assertEquals("ok\n", result!!.stdout)
+        assertFalse(result!!.stdoutTruncated)
+    }
+
+    /** Termux nennt die ursprüngliche Länge der Ausgabe als Text; ist sie größer, wurde gekürzt. */
+    @Test
+    fun clientNoticesTruncatedOutput() {
+        shadowOf(context.packageManager).installPackage(PackageInfo().apply { packageName = TermuxLogic.PACKAGE })
+        shadowOf(context).grantPermissions(TermuxClient.PERMISSION)
+        var result: TermuxResult? = null
+        TermuxClient(context).run("Test", listOf("-c", "seq 99999"), null) { result = it }
+        @Suppress("DEPRECATION")
+        val pending = shadowOf(context).nextStartedService!!
+            .getParcelableExtra<PendingIntent>(TermuxClient.EXTRA_PENDING_INTENT)!!
+        TermuxResultReceiver().onReceive(context, Intent(shadowOf(pending).savedIntent).putExtra("result", Bundle().apply {
+            putString("stdout", "99999\n")
+            putString("stdout_original_length", "588888")
+            putInt("exitCode", 0)
+        }))
+        assertTrue(result!!.success)
+        assertTrue(result!!.stdoutTruncated)
     }
 
     @Test

@@ -77,6 +77,7 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
   Ergebnis über einen **veränderbaren** PendingIntent an den nicht exportierten
   `TermuxResultReceiver` zurück (Bundle `result`: stdout, stderr, exitCode, err == -1 heißt kein
   interner Fehler). Callbacks laufen auf dem Main-Thread, genau einmal (auch bei Timeout).
+  Von mehr als 102.400 Zeichen (mit stderr: 51.200) schickt Termux nur das Ende: `stdoutTruncated`.
 - `TermuxLogic` ist Android-frei: Konvention `~/.tastatur/aktionen/<name>` (stdin -> stdout) und
   `~/.tastatur/kuerzel <kürzel>`, Namensprüfung, Kürzel-Erkennung, Fehlertexte und das
   Einrichtungsskript (`SETUP_SCRIPT`, ein Kotlin-Rohstring: `$` als `${'$'}` schreiben).
