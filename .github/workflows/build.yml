@@ -52,8 +52,28 @@ jobs:
       - name: Unit-Tests (Dateiformate, PDF)
         run: gradle testDebugUnitTest --no-daemon --stacktrace
 
+      # Android installiert eine APK nur dann über eine ältere, wenn beide denselben Schlüssel haben. Ohne
+      # diesen Schritt bekommt jeder Lauf einen neuen. Fehlt das Secret, etwa in einem Fork, bleibt es dabei.
+      - name: Festen Debug-Schlüssel einsetzen
+        env:
+          DEBUG_KEYSTORE: ${{ secrets.DEBUG_KEYSTORE }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE" ]; then
+            echo "::notice::Das Secret DEBUG_KEYSTORE fehlt. Diese APK lässt sich nicht über eine ältere installieren."
+            exit 0
+          fi
+          mkdir -p ~/.android
+          if ! echo "$DEBUG_KEYSTORE" | base64 -di > ~/.android/debug.keystore ||
+             ! keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey; then
+            echo "::error::Das Secret DEBUG_KEYSTORE ist unvollständig. Bitte den ganzen Text noch einmal einfügen."
+            exit 1
+          fi
+
       - name: Debug-APK bauen
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          # Fingerabdruck der fertigen APK, zum Vergleich mit dem Schlüssel oben
+          "$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner" verify --print-certs app/build/outputs/apk/debug/*.apk
 
       - name: APK als Artefakt hochladen
         uses: actions/upload-artifact@v4

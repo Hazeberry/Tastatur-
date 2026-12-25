@@ -23,7 +23,10 @@ gradle lintDebug                          # Bericht: app/build/reports/lint-resu
 ```
 
 CI (`.github/workflows/build.yml`) führt bei jedem Push/PR erst die Tests, dann `assembleDebug`
-aus; ein Tag `v*` hängt die APK an ein Release. Es gibt nur Debug-APKs (Debug-Schlüssel).
+aus; ein Tag `v*` hängt die APK an ein Release. Es gibt nur Debug-APKs. Ihr Schlüssel kommt aus dem
+Repository-Secret `DEBUG_KEYSTORE` (base64 einer `debug.keystore`, Alias `androiddebugkey`, Passwort
+`android`), damit sich neue Versionen über alte installieren lassen. Fehlt es, bekommt jede APK einen
+neuen Schlüssel. Das Repository ist öffentlich: den Schlüssel nie einchecken.
 Robolectric braucht zwei Android-Abbilder (14 und 15, zusammen ~350 MB) und lädt sie lokal beim ersten
 Lauf aus Maven Central. In der CI macht das ein eigener Schritt mit Zwischenspeicher und zweiter Quelle,
 weil Maven Central Abrufe manchmal ablehnt. Bei einer neuen Robolectric-Version oder einem anderen `sdk`
