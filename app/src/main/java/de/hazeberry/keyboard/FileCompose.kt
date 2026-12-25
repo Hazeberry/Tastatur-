@@ -4,85 +4,145 @@ package de.hazeberry.keyboard
 data class QueryTemplate(val name: String, val text: String)
 
 /**
- * Abfrage-Vorlagen und das Zusammensetzen des Textes aus Abfrage und Dateien, ohne Android-Code.
+ * Abfrage-Vorlagen und das Zusammensetzen des Textes aus Dateien und Abfrage, ohne Android-Code.
  *
  * Vorlagen stehen in den Einstellungen als ein einziger Text, damit sich alles an einer Stelle
  * bearbeiten lässt:
  *
- *     ## Zusammenfassen
- *     Fasse den folgenden Text in fünf Stichpunkten zusammen.
+ *     === Zusammenfassen
+ *     Fasse den Text oben in fünf Stichpunkten zusammen.
  *
- *     ## Übersetzen
- *     Übersetze den folgenden Text ins Englische.
+ *     === Übersetzen
+ *     Übersetze den Text oben ins Englische.
  *
- * Eine Zeile mit `## ` am Anfang beginnt eine Vorlage; alles bis zur nächsten solchen Zeile ist
- * ihr Text. Steht in dem Text gar keine solche Zeile, gilt er als eine einzige Vorlage "Abfrage".
+ * Eine Zeile aus `===` und einem Namen beginnt eine Vorlage; alles bis zur nächsten solchen Zeile
+ * ist ihr Text. Bewusst kein Markdown-Zeichen: Gute Abfragen bestehen oft selbst aus Abschnitten
+ * mit `## Überschrift`. Text vor der ersten solchen Zeile wird eine Vorlage "Abfrage".
  */
 object FileCompose {
 
-    const val DEFAULT_TEMPLATES = """## Zusammenfassen
-Fasse den folgenden Text verständlich in fünf Stichpunkten zusammen. Nenne die wichtigsten Fakten und offenen Fragen.
+    const val DEFAULT_TEMPLATES = """=== Zusammenfassen
+Fasse den Text oben verständlich in fünf Stichpunkten zusammen. Nenne die wichtigsten Fakten und offenen Fragen.
 
-## Analysieren
-Analysiere den folgenden Text. Trenne Fakten von Annahmen, zeige Widersprüche und fasse die zentralen Erkenntnisse zusammen.
+=== Analysieren
+Analysiere den Text oben. Trenne Fakten von Annahmen, zeige Widersprüche und fasse die zentralen Erkenntnisse zusammen.
 
-## Fragen finden
-Lies den folgenden Text und erstelle zehn gezielte Fragen, mit denen ich die wichtigsten Inhalte überprüfen kann."""
+=== Fragen finden
+Lies den Text oben und erstelle zehn gezielte Fragen, mit denen ich die wichtigsten Inhalte überprüfen kann."""
 
-    /** Linie zwischen Abfrage und Dateiinhalt (damit das Modell beides auseinanderhält). */
+    /** Linie zwischen Dateiinhalt und Abfrage (damit das Modell beides auseinanderhält). */
     const val SEPARATOR = "———"
 
-    const val MAX_NAME = 40
     const val MAX_TEMPLATES = 30
 
-    /** Vorlagen aus dem Einstellungstext lesen. Leere Namen oder Texte fallen weg. */
+    // ------------------------------------------------------------------ Vorlagen
+
+    /** Vorlagen aus dem Einstellungstext lesen. Vorlagen ohne Text fallen weg. */
     fun parseTemplates(source: String): List<QueryTemplate> {
-        val text = source.replace("\r\n", "\n").replace('\r', '\n')
-        if (text.isBlank()) return emptyList()
         val result = ArrayList<QueryTemplate>()
-        var name: String? = null
+        val used = HashSet<String>()
+        var name = "Abfrage"
         val body = StringBuilder()
 
         fun flush() {
-            val n = name?.trim().orEmpty().take(MAX_NAME)
-            val t = body.toString().trim()
-            if (n.isNotEmpty() && t.isNotEmpty() && result.size < MAX_TEMPLATES) result.add(QueryTemplate(n, t))
+            val text = body.toString().trim()
+            if (text.isNotEmpty() && result.size < MAX_TEMPLATES) {
+                // Gemerkt wird die Abfrage über ihren Namen, deshalb muss er eindeutig sein.
+                var unique = name
+                var i = 2
+                while (!used.add(unique)) unique = "$name (${i++})"
+                result.add(QueryTemplate(unique, text))
+            }
             body.setLength(0)
         }
 
-        var sawHeader = false
-        for (line in text.lineSequence()) {
-            if (line.startsWith("## ") || line.trimEnd() == "##") {
-                if (sawHeader) flush()
-                sawHeader = true
-                name = line.removePrefix("##").trim()
-            } else if (sawHeader) {
+        for (line in source.lineSequence()) { // trennt auch an \r\n und \r
+            val header = headerName(line)
+            if (header != null) {
+                flush()
+                name = header
+            } else {
                 body.append(line).append('\n')
             }
         }
-        if (sawHeader) {
-            flush()
-            return result
-        }
-        // Keine Überschrift: der ganze Text ist eine Vorlage.
-        return listOf(QueryTemplate("Abfrage", text.trim()))
+        flush()
+        return result
+    }
+
+    /** "=== Name", auch ohne Leerzeichen, eingerückt oder mit === am Ende. Nur "===" ist keine. */
+    private fun headerName(line: String): String? {
+        val t = line.trim()
+        return if (t.startsWith("===")) t.trim('=').trim().ifEmpty { null } else null
     }
 
     /** Die Vorlage mit diesem Namen oder null (auch bei leerem Namen = "keine Abfrage"). */
     fun find(templates: List<QueryTemplate>, name: String?): QueryTemplate? =
         if (name.isNullOrEmpty()) null else templates.firstOrNull { it.name == name }
 
+    // ------------------------------------------------------------------ Zusammensetzen
+
     /**
-     * Setzt den endgültigen Text zusammen: Abfrage, Trennlinie, dann die Dateien. Mehrere Dateien
-     * (oder [forceHeaders]) bekommen `[Datei: name]` davor. Ohne Dateien mit Text ist das Ergebnis leer.
+     * Verteilt [maxChars] der Reihe nach auf die Dateien: Was nicht mehr ganz passt, wird gekürzt,
+     * was gar nicht mehr passt, verliert seinen Text und nennt den Grund. Das geschieht erst hier
+     * und nicht beim Lesen, damit eine abgewählte Datei Platz für die anderen macht.
      */
-    fun build(query: QueryTemplate?, parts: List<Part>, forceHeaders: Boolean): String {
-        val files = parts.filter { it.text != null }
-        if (files.isEmpty()) return ""
-        val headers = files.size > 1 || forceHeaders
-        val body = files.joinToString("\n\n") { if (headers) "[Datei: ${it.name}]\n${it.text}" else it.text!! }
-        return if (query == null) body else "${query.text}\n\n$SEPARATOR\n\n$body"
+    fun fit(parts: List<Part>, maxChars: Int): List<Part> {
+        var left = maxChars
+        return parts.map { part ->
+            val text = part.text ?: return@map part
+            val room = left
+            left -= text.length
+            when {
+                room <= 0 -> Part(part.name, null, problem = DocumentReader.REASON_NO_ROOM)
+                text.length <= room -> part
+                else -> part.copy(
+                    text = DocumentReader.safeCut(text, room),
+                    truncated = true,
+                    // Bei einem Archiv gilt der Hinweis jetzt dem Ganzen, siehe [notes].
+                    children = part.children.map { it.copy(truncated = false) }
+                )
+            }
+        }
     }
+
+    /** Die Dateien hintereinander. Mehrere (oder [forceHeaders]) bekommen `[Datei: name]` davor. */
+    fun body(parts: List<Part>, forceHeaders: Boolean): String {
+        val files = parts.filter { it.text != null }
+        val headers = files.size > 1 || forceHeaders
+        return files.joinToString("\n\n") { if (headers) "[Datei: ${it.name}]\n${it.text}" else it.text!! }
+    }
+
+    /**
+     * Hängt die Abfrage an. Sie steht hinter dem Inhalt, weil Modelle lange Texte besser
+     * bearbeiten, wenn die Frage danach kommt, und du dort direkt weitertippen kannst.
+     * Ohne Dateiinhalt bleibt das Ergebnis leer.
+     */
+    fun withQuery(body: String, query: QueryTemplate?): String =
+        if (query == null || body.isEmpty()) body else "$body\n\n$SEPARATOR\n\n${query.text}"
+
+    fun build(query: QueryTemplate?, parts: List<Part>, forceHeaders: Boolean): String =
+        withQuery(body(parts, forceHeaders), query)
+
+    /** Hinweise, eine Zeile je Datei: erst Gekürztes, dann was fehlt. Archive samt Inhalt. */
+    fun notes(parts: List<Part>, maxChars: Int): List<String> {
+        val cut = ArrayList<String>()
+        val missing = ArrayList<String>()
+        fun visit(p: Part, prefix: String) {
+            val name = prefix + p.name
+            when {
+                p.text == null -> if (p.children.isEmpty()) missing.add("• $name: ${p.problem ?: "nicht lesbar"}")
+                // Wurde schon eine Datei im Archiv gekürzt, steht der Hinweis dort.
+                p.truncated && p.children.none { it.truncated } ->
+                    cut.add("• $name: gekürzt (höchstens ${count(maxChars)} Zeichen insgesamt)")
+            }
+            p.missing?.let { missing.add("• $name: $it") }
+            p.children.forEach { visit(it, "$name › ") }
+        }
+        parts.forEach { visit(it, "") }
+        return cut + missing
+    }
+
+    // ------------------------------------------------------------------ Anzeige
 
     /** Anfang des Textes für die Vorschau, an einer Zeilengrenze gekürzt, wenn möglich. */
     fun preview(text: String, maxChars: Int = 700): String {

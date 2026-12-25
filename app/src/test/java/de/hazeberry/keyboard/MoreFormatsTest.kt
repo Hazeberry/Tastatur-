@@ -412,6 +412,26 @@ Unicode: §u8364? Euro\par
     }
 
     @Test
+    fun skippedOcrIsReported() {
+        // Die Höchstlänge ist schon erreicht: Text wird weiter gelesen, die Texterkennung entfällt.
+        val ocr = FakeOcr()
+        fun pdfWith(vararg pages: String) = DocumentReader(dir, object : PdfEngine {
+            override fun pages(file: File, password: String?, maxChars: Int) = PdfPages(pages.toList(), pages.size)
+        }, ocr).apply { skipOcr = true }
+        val pdf = file("scan.pdf", "%PDF-1.4".toByteArray())
+
+        val mixed = pdfWith("Normale Seite mit Text", "").readFile(pdf, "scan.pdf", null, 1000)
+        assertEquals("Normale Seite mit Text", mixed.text)
+        assertTrue(mixed.missing, mixed.missing!!.startsWith("eingescannte Seiten nicht gelesen"))
+        assertNull(pdfWith("Normale Seite mit Text").readFile(pdf, "scan.pdf", null, 1000).missing)
+
+        val scan = pdfWith("", "").readFile(pdf, "scan.pdf", null, 1000)
+        assertNull(scan.text)
+        assertTrue(scan.problem, scan.problem!!.startsWith("Nicht mehr erkannt"))
+        assertTrue(ocr.pdfCalls.isEmpty())
+    }
+
+    @Test
     fun ocrForImagesAndWithoutEngine() {
         val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
         val ocr = FakeOcr()

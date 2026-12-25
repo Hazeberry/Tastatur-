@@ -15,13 +15,13 @@ class FileComposeTest {
     fun defaultTemplates() {
         val t = FileCompose.parseTemplates(FileCompose.DEFAULT_TEMPLATES)
         assertEquals(listOf("Zusammenfassen", "Analysieren", "Fragen finden"), t.map { it.name })
-        assertTrue(t[0].text.startsWith("Fasse den folgenden Text"))
-        assertTrue(t.all { it.text.isNotBlank() && !it.text.contains("##") })
+        // Die Abfrage steht hinter dem Inhalt, also "oben" und nicht "folgenden".
+        assertTrue(t.all { it.text.contains("Text oben") && !it.text.contains("folgend") && !it.text.contains("===") })
     }
 
     @Test
     fun customTemplatesWithManyLinesAndCrLf() {
-        val source = "## Übersetzen\r\nÜbersetze ins Englische.\r\nBehalte die Absätze.\r\n\r\n##  Kurz  \r\nSag es in einem Satz.\r\n"
+        val source = "=== Übersetzen\r\nÜbersetze ins Englische.\r\nBehalte die Absätze.\r\n\r\n===  Kurz  \r\nSag es in einem Satz.\r\n"
         val t = FileCompose.parseTemplates(source)
         assertEquals(
             listOf(
@@ -33,31 +33,57 @@ class FileComposeTest {
     }
 
     @Test
-    fun brokenTemplatesAreSkipped() {
-        // Ohne Text, ohne Namen und Text vor der ersten Überschrift fallen weg.
-        val source = "Vorwort, das niemand braucht\n## Leer\n\n## \nOhne Namen\n## Gut\nText\n"
+    fun headerLineIsForgiving() {
+        // Ohne Leerzeichen, eingerückt, mit === am Ende. Eine Linie nur aus === gehört zum Text.
+        val t = FileCompose.parseTemplates("===Knapp\nA\n  === Eingerückt ===\nTitel\n=====\nB\n==== a = b\nC")
+        assertEquals(
+            listOf(QueryTemplate("Knapp", "A"), QueryTemplate("Eingerückt", "Titel\n=====\nB"), QueryTemplate("a = b", "C")),
+            t
+        )
+    }
+
+    @Test
+    fun templatesWithoutTextAreSkipped() {
+        val source = "\n\n=== Leer\n\n=== Gut\nText\n=== Auch leer"
         assertEquals(listOf(QueryTemplate("Gut", "Text")), FileCompose.parseTemplates(source))
     }
 
     @Test
-    fun textWithoutHeadingIsOneTemplate() {
+    fun textWithoutHeadingIsNeverLost() {
         assertEquals(
             listOf(QueryTemplate("Abfrage", "Fasse zusammen.\nKurz.")),
             FileCompose.parseTemplates("  Fasse zusammen.\nKurz.  \n")
+        )
+        // Auch dann nicht, wenn danach eine Vorlage mit Namen dazukommt.
+        assertEquals(
+            listOf(QueryTemplate("Abfrage", "Fasse zusammen."), QueryTemplate("Neu", "Text")),
+            FileCompose.parseTemplates("Fasse zusammen.\n\n=== Neu\nText")
         )
         assertTrue(FileCompose.parseTemplates("").isEmpty())
         assertTrue(FileCompose.parseTemplates(" \n\t ").isEmpty())
     }
 
     @Test
-    fun limitsAndMarkdownLookalikes() {
-        val long = "x".repeat(100)
-        assertEquals(FileCompose.MAX_NAME, FileCompose.parseTemplates("## $long\nText").single().name.length)
-        val many = (1..50).joinToString("\n") { "## V$it\nText $it" }
+    fun markdownHeadingsStayInsideTheQuery() {
+        val text = "## Rolle\nDu bist Entwickler.\n\n## Aufgabe\nPrüfe den Code.\n### Format\n# Tabelle"
+        assertEquals(listOf(QueryTemplate("Code-Review", text)), FileCompose.parseTemplates("=== Code-Review\n$text"))
+        // Auch ganz ohne Kopfzeile bleibt eine gegliederte Abfrage eine einzige.
+        assertEquals(listOf(QueryTemplate("Abfrage", text)), FileCompose.parseTemplates(text))
+    }
+
+    @Test
+    fun namesAreNeverMixedUp() {
+        val start = "Übersetzen ins Englische, formeller Ton, für" // über 40 gleiche Zeichen
+        val t = FileCompose.parseTemplates("=== $start Kunden\nK1\n=== $start Kollegen\nK2\n=== Doppelt\nD1\n=== Doppelt\nD2\n=== Doppelt\nD3")
+        assertEquals("K2", FileCompose.find(t, "$start Kollegen")?.text)
+        assertEquals(listOf("Doppelt", "Doppelt (2)", "Doppelt (3)"), t.drop(2).map { it.name })
+        for (q in t) assertEquals(q, FileCompose.find(t, q.name))
+    }
+
+    @Test
+    fun atMostThirtyTemplates() {
+        val many = (1..50).joinToString("\n") { "=== V$it\nText $it" }
         assertEquals(FileCompose.MAX_TEMPLATES, FileCompose.parseTemplates(many).size)
-        // "###" und "#" sind Markdown-Überschriften im Text, keine neue Vorlage.
-        val t = FileCompose.parseTemplates("## A\n### Unterpunkt\n# Titel\nText").single()
-        assertEquals("### Unterpunkt\n# Titel\nText", t.text)
     }
 
     @Test
@@ -72,10 +98,10 @@ class FileComposeTest {
     // ------------------------------------------------------------------ Zusammensetzen
 
     @Test
-    fun queryComesFirstThenSeparatorThenFiles() {
+    fun filesComeFirstThenSeparatorThenQuery() {
         val q = QueryTemplate("Z", "Fasse zusammen.")
         assertEquals(
-            "Fasse zusammen.\n\n———\n\n[Datei: a.txt]\nAlpha\n\n[Datei: b.md]\nBeta",
+            "[Datei: a.txt]\nAlpha\n\n[Datei: b.md]\nBeta\n\n———\n\nFasse zusammen.",
             FileCompose.build(q, listOf(part("a.txt", "Alpha"), part("b.md", "Beta")), forceHeaders = false)
         )
     }
@@ -85,7 +111,7 @@ class FileComposeTest {
         val one = listOf(part("a.txt", "Alpha"))
         assertEquals("Alpha", FileCompose.build(null, one, forceHeaders = false))
         assertEquals("[Datei: a.txt]\nAlpha", FileCompose.build(null, one, forceHeaders = true))
-        assertEquals("Q\n\n———\n\nAlpha", FileCompose.build(QueryTemplate("n", "Q"), one, forceHeaders = false))
+        assertEquals("Alpha\n\n———\n\nQ", FileCompose.build(QueryTemplate("n", "Q"), one, forceHeaders = false))
     }
 
     @Test
@@ -94,6 +120,64 @@ class FileComposeTest {
         assertEquals("Alpha", FileCompose.build(null, mixed, false))
         assertEquals("", FileCompose.build(QueryTemplate("n", "Q"), listOf(part("kaputt.pdf", null)), false))
         assertEquals("", FileCompose.build(QueryTemplate("n", "Q"), emptyList(), false))
+    }
+
+    // ------------------------------------------------------------------ Zeichengrenze
+
+    @Test
+    fun limitIsSharedInOrder() {
+        val parts = listOf(part("a", "a".repeat(6)), part("kaputt", null), part("b", "b".repeat(6)), part("c", "c"))
+        val fitted = FileCompose.fit(parts, 10)
+        assertEquals(listOf("aaaaaa", null, "bbbb", null), fitted.map { it.text })
+        assertEquals(listOf(false, false, true, false), fitted.map { it.truncated })
+        assertEquals("x", fitted[1].problem) // der eigene Grund bleibt
+        assertEquals(DocumentReader.REASON_NO_ROOM, fitted[3].problem)
+        // Ohne a passt alles.
+        assertEquals(parts.drop(1), FileCompose.fit(parts.drop(1), 10))
+        assertEquals(listOf(part("a", "aaaa")), FileCompose.fit(listOf(part("a", "aaaa")), 4))
+    }
+
+    @Test
+    fun limitNeverBreaksEmoji() {
+        assertEquals("ab", FileCompose.fit(listOf(part("a", "ab🚀cd")), 3).single().text)
+    }
+
+    // ------------------------------------------------------------------ Hinweise
+
+    @Test
+    fun notesNameEverythingThatIsMissing() {
+        val archive = Part(
+            "a.zip", "Text", truncated = true,
+            children = listOf(
+                Part("lang.txt", "Text", truncated = true),
+                part("ok.txt", "Text"),
+                Part("innen.zip", "Text", children = listOf(part("ok.txt", "Text"), part("kaputt.docx", null)))
+            )
+        )
+        val cutLater = Part("b.zip", "Text", truncated = true, children = listOf(part("ok.txt", "Text")))
+        val scan = Part("scan.pdf", "Text", missing = "Seiten fehlen")
+        assertEquals(
+            listOf(
+                "• a.zip › lang.txt: gekürzt (höchstens 100.000 Zeichen insgesamt)",
+                "• b.zip: gekürzt (höchstens 100.000 Zeichen insgesamt)",
+                "• a.zip › innen.zip › kaputt.docx: x",
+                "• scan.pdf: Seiten fehlen",
+                "• weg.txt: x"
+            ),
+            FileCompose.notes(listOf(archive, cutLater, scan, part("gut.txt", "Text"), part("weg.txt", null)), 100_000)
+        )
+        assertTrue(FileCompose.notes(listOf(part("gut.txt", "Text")), 100_000).isEmpty())
+    }
+
+    @Test
+    fun archiveThatIsCutLaterIsNamedAsAWhole() {
+        // Beim Lesen wurde nur die letzte Datei gekürzt, beim Verteilen trifft es das ganze Archiv.
+        val archive = Part(
+            "a.zip", "x".repeat(100), truncated = true,
+            children = listOf(part("eins.txt", "x"), Part("zwei.txt", "x", truncated = true))
+        )
+        val fitted = FileCompose.fit(listOf(part("gross.txt", "x".repeat(60)), archive), 100)
+        assertEquals(listOf("• a.zip: gekürzt (höchstens 100 Zeichen insgesamt)"), FileCompose.notes(fitted, 100))
     }
 
     // ------------------------------------------------------------------ Vorschau

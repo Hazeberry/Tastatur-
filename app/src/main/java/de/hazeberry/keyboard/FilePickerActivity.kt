@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.ClipDescription
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
@@ -15,9 +16,14 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.text.InputType
+import android.text.TextUtils
 import android.webkit.MimeTypeMap
 import android.graphics.Typeface
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -211,7 +217,8 @@ class FilePickerActivity : Activity() {
                 .setItems(options.map { it.second }.toTypedArray()) { _, which -> answer(which) }
                 .setNegativeButton("Abbrechen") { _, _ -> answer(null) }
                 .setOnCancelListener { answer(null) }
-                .show()
+                .create()
+                .showUntilAnswered()
         } ?: return null
         return options[choice].first
     }
@@ -272,23 +279,31 @@ class FilePickerActivity : Activity() {
             onMain { deliver(listOf(part)) }
             return
         }
+        val keepAll = canDeselect(sources.size)
         val parts = ArrayList<Part>()
-        var remaining = MAX_CHARS
+        var total = 0
         for ((i, source) in sources.withIndex()) {
             progress.check()
-            if (remaining <= 0) {
-                parts.add(Part(source.name, null, problem = "Nicht mehr eingefügt, die Höchstlänge ist erreicht."))
+            if (total >= MAX_CHARS && !keepAll) {
+                parts.add(Part(source.name, null, problem = DocumentReader.REASON_NO_ROOM))
                 continue
             }
             progress.step("Lese ${source.name} (${i + 1} von ${sources.size}) …")
             val (tmp, name, mime) = copy(source, MAX_COPY_BYTES, report = { parts.add(it) }) ?: continue
-            val part = readWithPassword(source.name, tmp, name, mime, remaining)
+            reader.skipOcr = total >= MAX_CHARS
+            val part = readWithPassword(source.name, tmp, name, mime, if (keepAll) MAX_CHARS else MAX_CHARS - total)
             tmp.delete()
-            remaining -= part.text?.length ?: 0
+            total += part.text?.length ?: 0
             parts.add(part)
         }
         onMain { deliver(parts) }
     }
+
+    /**
+     * Gibt es für so viele Dateien Häkchen in der Vorschau? Dann wird jede bis zur Höchstlänge
+     * gelesen, damit eine abgewählte Platz für die anderen macht. Sonst wäre das umsonst.
+     */
+    private fun canDeselect(files: Int) = store.filePreview && files in 2..MAX_PREVIEW_FILES
 
     /** Liest, und fragt bei Bedarf nach dem Passwort (wiederholt, wenn es falsch war). */
     private fun readWithPassword(display: String, tmp: File, name: String, mime: String?, maxChars: Int): Part {
@@ -327,7 +342,7 @@ class FilePickerActivity : Activity() {
         while (true) {
             showProgressFromWorker("${selected.size} Datei(en) werden gelesen …")
             try {
-                val parts = reader.readArchive(tmp, name, selected, MAX_CHARS, password)
+                val parts = reader.readArchive(tmp, name, selected, MAX_CHARS, password, keepAll = canDeselect(selected.size))
                 onMain { deliver(parts) }
                 return
             } catch (e: PasswordRequired) {
@@ -370,17 +385,18 @@ class FilePickerActivity : Activity() {
     }
 
     private fun askPassword(name: String, wrong: Boolean): String? = ask<String> { answer ->
-        val field = EditText(this).apply {
+        val builder = AlertDialog.Builder(this, dialogTheme())
+        val field = EditText(builder.context).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             hint = "Passwort"
             isSingleLine = true
         }
-        val box = FrameLayout(this).apply {
+        val box = FrameLayout(builder.context).apply {
             val pad = (20 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad / 2, pad, 0)
             addView(field)
         }
-        AlertDialog.Builder(this, dialogTheme())
+        builder
             .setTitle(if (wrong) "Falsches Passwort" else "Passwort nötig")
             .setMessage(
                 (if (wrong) "Das Passwort für „$name“ stimmt nicht. Noch einmal versuchen?"
@@ -391,49 +407,56 @@ class FilePickerActivity : Activity() {
             .setPositiveButton("Öffnen") { _, _ -> answer(field.text.toString()) }
             .setNegativeButton("Überspringen") { _, _ -> answer(null) }
             .setOnCancelListener { answer(null) }
-            .show()
+            .create()
+            .showUntilAnswered()
         field.requestFocus()
     }
 
     private fun askSelection(name: String, items: List<ArchiveItem>, hidden: Int): Set<String>? =
         ask<Set<String>> { answer ->
-            val labels = items.map { item ->
+            // Oberste Zeile (null) schaltet alle um. Als dritter Knopf bräche sie auf kleinen Handys
+            // die Knopfleiste um und wäre dann nicht mehr zu sehen.
+            val rows = if (items.size > 1) listOf(null) + items else items
+            val labels = rows.map { item ->
+                if (item == null) return@map "Alle ${items.size} Dateien"
                 buildString {
                     append(item.path).append("  ·  ").append(size(item.size))
                     if (item.kind == FileKind.IMAGE) append("  ·  Texterkennung")
                     if (item.encrypted) append("  ·  🔒")
                 }
             }.toTypedArray()
-            val checked = BooleanArray(items.size) { items[it].preselected }
+            val checked = BooleanArray(rows.size) { i -> rows[i]?.preselected ?: items.all { it.preselected } }
             val title = if (hidden > 0) "Aus $name einfügen ($hidden nicht lesbar)" else "Aus $name einfügen"
             val dialog = AlertDialog.Builder(this, dialogTheme())
                 .setTitle(title)
-                .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+                .setMultiChoiceItems(labels, checked) { dialog, which, isChecked ->
+                    val list = (dialog as AlertDialog).listView
+                    fun check(row: Int, value: Boolean) {
+                        checked[row] = value
+                        list.setItemChecked(row, value)
+                    }
+                    check(which, isChecked)
+                    if (rows[which] == null) {
+                        for (row in rows.indices) check(row, isChecked)
+                    } else if (rows[0] == null) {
+                        check(0, (1 until rows.size).all { checked[it] })
+                    }
+                }
                 .setPositiveButton("Einfügen", null)
-                .setNeutralButton("Alle an/aus", null)
                 .setNegativeButton("Abbrechen") { _, _ -> answer(null) }
                 .setOnCancelListener { answer(null) }
                 .create()
-            dialog.setOnShowListener {
-                // Diese Knöpfe sollen den Dialog nicht schließen.
-                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                    val target = checked.any { !it }
-                    for (i in checked.indices) {
-                        checked[i] = target
-                        dialog.listView.setItemChecked(i, target)
-                    }
+            dialog.showUntilAnswered()
+            // Schließt den Dialog nicht von selbst, damit er ohne Auswahl offen bleibt.
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val selected = rows.filterIndexed { i, _ -> checked[i] }.mapNotNull { it?.path }.toSet()
+                if (selected.isEmpty()) {
+                    toast("Nichts ausgewählt.")
+                    return@setOnClickListener
                 }
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                    val selected = items.filterIndexed { i, _ -> checked[i] }.map { it.path }.toSet()
-                    if (selected.isEmpty()) {
-                        toast("Nichts ausgewählt.")
-                        return@setOnClickListener
-                    }
-                    answer(selected)
-                    dialog.dismiss()
-                }
+                answer(selected)
+                dialog.dismiss()
             }
-            dialog.show()
         }
 
     // ------------------------------------------------------------------ Dateien öffnen
@@ -548,40 +571,43 @@ class FilePickerActivity : Activity() {
 
     private fun deliver(parts: List<Part>) {
         hideProgress()
-        val ok = parts.filter { it.text != null }
-
-        // Probleme einzelner Dateien in Archiven mit anzeigen.
-        val flat = parts.flatMap { p ->
-            if (p.children.isEmpty()) listOf(p) else p.children.map { it.copy(name = "${p.name} › ${it.name}") }
-        }
-        val failed = flat.filter { it.text == null }
-        val cut = flat.filter { it.text != null && it.truncated }
-        val ocrUsed = flat.any { it.ocr } || parts.any { it.ocr }
-        val lines = ArrayList<String>()
-        cut.forEach { lines.add("• ${it.name}: gekürzt (höchstens ${MAX_CHARS / 1000}.000 Zeichen insgesamt)") }
-        failed.forEach { lines.add("• ${it.name}: ${it.problem ?: "nicht lesbar"}") }
-        val notes = ArrayList(lines.take(MAX_LINES))
-        if (lines.size > MAX_LINES) notes.add("… und ${lines.size - MAX_LINES} weitere")
-        val notesText = (notes + if (ocrUsed) listOf("Ein Teil des Textes stammt aus der Texterkennung und kann Fehler enthalten.") else emptyList())
-            .joinToString("\n")
-
-        when {
-            ok.isEmpty() -> showSummary("Nichts eingefügt", notesText)
-            store.filePreview -> showPreview(ok, notesText)
-            else -> {
-                // Ohne Vorschau: sofort einfügen, mit der zuletzt benutzten Abfrage.
-                val query = FileCompose.find(store.queryTemplates, store.lastQuery)
-                FileBridge.put(FileCompose.build(query, ok, store.fileHeader), targetPackage)
-                if (notes.isEmpty()) {
-                    val base = if (ok.size == 1) "Datei bereit" else "${ok.size} Dateien bereit"
-                    toast(if (ocrUsed) "$base (Texterkennung, bitte prüfen). Tippe ins Eingabefeld." else "$base. Tippe ins Eingabefeld.")
-                    finish()
-                } else {
-                    val title = if (ok.size == 1) "1 Datei bereit" else "${ok.size} Dateien bereit"
-                    showSummary(title, notesText + "\n\nTippe ins Eingabefeld, falls die Tastatur nicht von selbst erscheint.")
-                }
+        if (parts.none { it.text != null }) {
+            showSummary("Nichts eingefügt", notesText(parts))
+        } else if (store.filePreview) {
+            showPreview(parts)
+        } else {
+            // Ohne Vorschau: sofort einfügen, mit der gemerkten Abfrage.
+            val fitted = FileCompose.fit(parts, MAX_CHARS)
+            val ready = fitted.count { it.text != null }
+            val query = FileCompose.find(store.queryTemplates, store.lastQuery)
+            FileBridge.put(FileCompose.build(query, fitted, store.fileHeader), targetPackage)
+            if (FileCompose.notes(fitted, MAX_CHARS).isEmpty()) {
+                val base = if (ready == 1) "Datei bereit" else "$ready Dateien bereit"
+                toast(if (usesOcr(fitted)) "$base (Texterkennung, bitte prüfen). Tippe ins Eingabefeld." else "$base. Tippe ins Eingabefeld.")
+                finish()
+            } else {
+                showSummary(
+                    readyTitle(ready, ready),
+                    notesText(fitted) + "\n\nTippe ins Eingabefeld, falls die Tastatur nicht von selbst erscheint."
+                )
             }
         }
+    }
+
+    private fun usesOcr(parts: List<Part>) = parts.any { it.text != null && it.ocr }
+
+    private fun notesText(parts: List<Part>): String {
+        val lines = FileCompose.notes(parts, MAX_CHARS)
+        val shown = ArrayList(lines.take(MAX_LINES))
+        if (lines.size > MAX_LINES) shown.add("… und ${lines.size - MAX_LINES} weitere")
+        if (usesOcr(parts)) shown.add("Ein Teil des Textes stammt aus der Texterkennung und kann Fehler enthalten.")
+        return shown.joinToString("\n")
+    }
+
+    private fun readyTitle(ready: Int, total: Int): String = when {
+        ready < total -> "$ready von $total Dateien bereit"
+        total == 1 -> "1 Datei bereit"
+        else -> "$total Dateien bereit"
     }
 
     private fun showSummary(title: String, message: String) {
@@ -596,49 +622,70 @@ class FilePickerActivity : Activity() {
 
     /**
      * Vorschau vor dem Einfügen: Abfrage wählen, Dateien an- oder abwählen, fertigen Text ansehen,
-     * dann einfügen oder in die Zwischenablage kopieren.
+     * dann einfügen oder in die Zwischenablage kopieren. [parts] enthält auch die Dateien, die sich
+     * nicht lesen ließen; sie stehen in den Hinweisen.
      */
-    private fun showPreview(ok: List<Part>, notesText: String) {
+    private fun showPreview(parts: List<Part>) {
+        val ok = parts.filter { it.text != null }
+        val failed = parts.filter { it.text == null }
         val templates = store.queryTemplates
         var query: QueryTemplate? = FileCompose.find(templates, store.lastQuery)
+
+        // Alles mit dem Kontext des Dialogs bauen: Die Activity ist durchsichtig und hat ein
+        // dunkles Thema. Mit ihren Farben wäre die Schrift im hellen Dialog unlesbar.
+        val builder = AlertDialog.Builder(this, dialogTheme())
+        val ui = builder.context
+        val textColor = primaryTextColor(ui)
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
-        fun label(text: String) = TextView(this).apply {
-            this.text = text
-            textSize = 13f
+        fun textView(size: Float) = TextView(ui).apply {
+            textSize = size
+            if (textColor != null) setTextColor(textColor) // die Vorgabe ist für kleinen Text zu blass
+        }
+        fun label(value: String) = textView(13f).apply {
+            text = value
+            setTypeface(typeface, Typeface.BOLD)
             setPadding(0, dp(12), 0, dp(2))
-            alpha = 0.7f
         }
 
-        val root = LinearLayout(this).apply {
+        val root = LinearLayout(ui).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
+            // Nimmt beim Öffnen den Fokus. Sonst bekäme ihn der markierbare Vorschautext, und
+            // Android würde dorthin scrollen, an der Auswahl vorbei.
+            isFocusableInTouchMode = true
         }
 
         // Abfrage wählen
-        val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        val none = RadioButton(this).apply { text = "Keine Abfrage"; tag = "query:"; id = View.generateViewId() }
-        group.addView(none)
-        val byId = HashMap<Int, QueryTemplate?>().apply { put(none.id, null) }
-        for (t in templates) {
-            val rb = RadioButton(this).apply { text = t.name; tag = "query:${t.name}"; id = View.generateViewId() }
-            group.addView(rb)
-            byId[rb.id] = t
-            if (t == query) group.check(rb.id)
+        val group = RadioGroup(ui).apply { orientation = RadioGroup.VERTICAL }
+        val byId = HashMap<Int, QueryTemplate?>()
+        for (template in listOf<QueryTemplate?>(null) + templates) {
+            val option = RadioButton(ui).apply {
+                id = View.generateViewId()
+                tag = "query:${template?.name.orEmpty()}"
+                text = template?.name ?: "Keine Abfrage"
+                minHeight = dp(48)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            group.addView(option)
+            byId[option.id] = template
+            if (template == query) group.check(option.id)
         }
-        if (query == null) group.check(none.id)
-        root.addView(label("Abfrage davorsetzen"))
+        root.addView(label("Abfrage anhängen"))
         root.addView(group)
 
         // Dateien wählen (bei mehreren; bei sehr vielen, z. B. aus einem Archiv, ist die Auswahl
         // schon im Archiv-Dialog passiert und die Liste wäre endlos)
         val checks = ArrayList<CheckBox>()
-        if (ok.size in 2..MAX_PREVIEW_FILES) {
+        if (ok.size > 1 && canDeselect(parts.size)) {
             root.addView(label("Dateien"))
             for ((i, part) in ok.withIndex()) {
-                val box = CheckBox(this).apply {
-                    text = "${part.name} · ${FileCompose.count(part.text!!.length)} Zeichen"
+                val length = FileCompose.count(part.text!!.length)
+                val box = CheckBox(ui).apply {
+                    text = "${part.name} · ${if (part.truncated) "über " else ""}$length Zeichen"
                     tag = "file:$i"
+                    minHeight = dp(48)
                     isChecked = true
                 }
                 checks.add(box)
@@ -646,83 +693,112 @@ class FilePickerActivity : Activity() {
             }
         }
 
-        if (notesText.isNotBlank()) {
-            root.addView(label("Hinweise"))
-            root.addView(TextView(this).apply { text = notesText; textSize = 13f; tag = "notes" })
-        }
+        val notesLabel = label("Hinweise")
+        val notes = textView(13f).apply { tag = "notes" }
+        root.addView(notesLabel)
+        root.addView(notes)
 
-        val counter = TextView(this).apply { tag = "counter"; textSize = 13f }
-        val preview = TextView(this).apply {
+        val preview = textView(12f).apply {
             tag = "preview"
-            textSize = 12f
             typeface = Typeface.MONOSPACE
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setBackgroundColor(0x1A808080)
             setTextIsSelectable(true)
         }
+        val counter = textView(13f).apply { tag = "counter" }
         root.addView(label("Fertiger Text"))
         root.addView(counter)
-        root.addView(preview, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(4)
-        })
+        root.addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
 
-        fun selected(): List<Part> = if (checks.isEmpty()) ok else ok.filterIndexed { i, _ -> checks[i].isChecked }
-        fun composed(): String = FileCompose.build(query, selected(), store.fileHeader)
+        // Steht unter dem Scrollbereich und ist deshalb immer zu sehen. Mit einem dritten Knopf in
+        // der Leiste des Dialogs bräche sie um, und bei langem Inhalt bliebe nur der erste sichtbar.
+        val copy = Button(ui, null, android.R.attr.buttonBarButtonStyle).apply {
+            tag = "copy"
+            text = "In Zwischenablage"
+        }
+        val content = LinearLayout(ui).apply {
+            orientation = LinearLayout.VERTICAL
+            val scroll = ScrollView(ui).apply {
+                scrollIndicators = View.SCROLL_INDICATOR_TOP or View.SCROLL_INDICATOR_BOTTOM
+                addView(root)
+            }
+            addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(copy, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                gravity = Gravity.END
+                marginEnd = dp(12)
+            })
+        }
 
-        val title = if (ok.size == 1) "1 Datei bereit" else "${ok.size} Dateien bereit"
-        val dialog = AlertDialog.Builder(this, dialogTheme())
-            .setTitle(title)
-            .setView(ScrollView(this).apply { addView(root) })
+        /** Was gerade eingefügt würde: die angehakten Dateien, auf die Höchstlänge verteilt. */
+        fun chosen(): List<Part> =
+            FileCompose.fit(if (checks.isEmpty()) ok else ok.filterIndexed { i, _ -> checks[i].isChecked }, MAX_CHARS)
+
+        val dialog = builder
+            .setTitle(readyTitle(ok.size, ok.size))
+            .setView(content)
             .setPositiveButton("Einfügen", null)
-            .setNeutralButton("In Zwischenablage", null)
             .setNegativeButton("Abbrechen") { _, _ -> finish() }
             .setOnCancelListener { finish() }
             .create()
 
         fun refresh() {
-            val text = composed()
-            counter.text = "${FileCompose.count(text.length)} Zeichen"
-            preview.text = if (text.isEmpty()) "Keine Datei ausgewählt." else FileCompose.preview(text)
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = text.isNotEmpty()
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = text.isNotEmpty()
+            val chosen = chosen()
+            val body = FileCompose.body(chosen, store.fileHeader)
+            dialog.setTitle(readyTitle(chosen.count { it.text != null }, ok.size))
+            counter.text = "${FileCompose.count(FileCompose.withQuery(body, query).length)} Zeichen"
+            preview.text = if (body.isEmpty()) "Keine Datei ausgewählt." else FileCompose.withQuery(FileCompose.preview(body), query)
+            notes.text = notesText(chosen + failed)
+            val visibility = if (notes.text.isEmpty()) View.GONE else View.VISIBLE
+            notes.visibility = visibility
+            notesLabel.visibility = visibility
+            copy.isEnabled = body.isNotEmpty()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = body.isNotEmpty()
         }
         group.setOnCheckedChangeListener { _, checkedId ->
             query = byId[checkedId]
-            store.lastQuery = query?.name.orEmpty()
             refresh()
         }
         checks.forEach { it.setOnCheckedChangeListener { _, _ -> refresh() } }
 
-        dialog.setOnShowListener {
-            // Diese Knöpfe schließen den Dialog nicht von selbst, damit ein Fehler sichtbar bleibt.
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val text = composed()
-                if (text.isEmpty()) return@setOnClickListener
-                FileBridge.put(text, targetPackage)
-                toast(
-                    if (ok.any { it.ocr }) "Bereit (Texterkennung, bitte prüfen). Tippe ins Eingabefeld."
-                    else "Bereit. Tippe ins Eingabefeld."
-                )
-                dialog.dismiss()
-                finish()
-            }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                val text = composed()
-                if (text.isEmpty()) return@setOnClickListener
+        /** Gibt den Text weiter. Erst dann wird die Abfrage für das nächste Mal gemerkt. */
+        fun finishWith(use: (text: String, chosen: List<Part>) -> Boolean) {
+            val chosen = chosen()
+            val text = FileCompose.build(query, chosen, store.fileHeader)
+            if (text.isEmpty() || !use(text, chosen)) return
+            store.lastQuery = query?.name.orEmpty()
+            dialog.dismiss()
+            finish()
+        }
+        copy.setOnClickListener {
+            finishWith { text, _ ->
                 try {
                     val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("Dateiinhalt", text))
+                    toast("In die Zwischenablage kopiert. Zum Einfügen ins Feld tippen und „Einfügen“ wählen.")
+                    true
                 } catch (e: Exception) {
                     toast("Kopieren hat nicht geklappt (Text zu groß?).")
-                    return@setOnClickListener
+                    false
                 }
-                toast("In die Zwischenablage kopiert. Zum Einfügen ins Feld tippen und „Einfügen“ wählen.")
-                dialog.dismiss()
-                finish()
             }
-            refresh()
         }
-        dialog.show()
+        refresh()
+        dialog.showUntilAnswered()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            finishWith { text, chosen ->
+                FileBridge.put(text, targetPackage)
+                toast(
+                    if (usesOcr(chosen)) "Bereit (Texterkennung, bitte prüfen). Tippe ins Eingabefeld."
+                    else "Bereit. Tippe ins Eingabefeld."
+                )
+                true
+            }
+        }
+    }
+
+    private fun primaryTextColor(ui: Context): ColorStateList? {
+        val attributes = ui.obtainStyledAttributes(intArrayOf(android.R.attr.textColorPrimary))
+        return try { attributes.getColorStateList(0) } finally { attributes.recycle() }
     }
 
     // ------------------------------------------------------------------ Hilfen
@@ -733,7 +809,14 @@ class FilePickerActivity : Activity() {
             .setMessage(message)
             .setNegativeButton("Abbrechen") { _, _ -> cancel() }
             .setOnCancelListener { cancel() }
-            .show()
+            .create()
+            .apply { showUntilAnswered() }
+    }
+
+    /** Ein Tipp neben das Fenster soll nicht alles verwerfen. "Abbrechen" und Zurück bleiben. */
+    private fun AlertDialog.showUntilAnswered() {
+        setCanceledOnTouchOutside(false)
+        show()
     }
 
     private fun showProgressFromWorker(message: String) = onMain { showProgress(message) }

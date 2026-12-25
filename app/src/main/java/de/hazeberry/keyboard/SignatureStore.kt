@@ -60,17 +60,21 @@ class SignatureStore(context: Context) {
 
     /**
      * Abfrage-Vorlagen als Text (Format siehe [FileCompose]). Nie bearbeitet = die mitgelieferten;
-     * ein leerer Text bedeutet bewusst "keine Vorlagen".
+     * ein leerer Text bedeutet bewusst "keine Vorlagen". Die mitgelieferten werden nicht als eigene
+     * gespeichert, damit verbesserte Fassungen auch ankommen.
      */
     var queryTemplatesText: String
         get() = prefs.getString(K_QUERIES, null) ?: FileCompose.DEFAULT_TEMPLATES
         set(value) {
-            prefs.edit().putString(K_QUERIES, value).apply()
+            prefs.edit().putString(K_QUERIES, value.takeIf { it != FileCompose.DEFAULT_TEMPLATES }).apply()
         }
 
     val queryTemplates: List<QueryTemplate> get() = FileCompose.parseTemplates(queryTemplatesText)
 
-    /** Name der zuletzt benutzten Abfrage; leer = keine. Gilt auch ohne Vorschau. */
+    /**
+     * Name der Abfrage, die in der Vorschau vorausgewählt ist und ohne Vorschau gleich angehängt
+     * wird; leer = keine. Folgt der zuletzt benutzten, änderbar in den Einstellungen.
+     */
     var lastQuery: String
         get() = prefs.getString(K_LAST_QUERY, "") ?: ""
         set(value) {
