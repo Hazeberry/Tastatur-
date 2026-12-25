@@ -24,7 +24,10 @@ gradle lintDebug                          # Bericht: app/build/reports/lint-resu
 
 CI (`.github/workflows/build.yml`) führt bei jedem Push/PR erst die Tests, dann `assembleDebug`
 aus; ein Tag `v*` hängt die APK an ein Release. Es gibt nur Debug-APKs (Debug-Schlüssel).
-Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central.
+Robolectric braucht zwei Android-Abbilder (14 und 15, zusammen ~350 MB) und lädt sie lokal beim ersten
+Lauf aus Maven Central. In der CI macht das ein eigener Schritt mit Zwischenspeicher und zweiter Quelle,
+weil Maven Central Abrufe manchmal ablehnt. Bei einer neuen Robolectric-Version oder einem anderen `sdk`
+dort Fassungen, Prüfsummen und Cache-Schlüssel mitziehen.
 
 ## Architektur
 
