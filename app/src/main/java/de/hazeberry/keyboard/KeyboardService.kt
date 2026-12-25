@@ -64,6 +64,9 @@ class KeyboardService : InputMethodService() {
 
         /** So lange wartet eine Meldung auf die nächste sichtbare Tastatur. Danach versteht sie niemand mehr. */
         private const val MESSAGE_WAIT_MS = 3 * 60 * 1000L
+
+        /** So lange muss man ⇧ oder eine Taste mit Langdruck halten. */
+        private const val LONG_PRESS_MS = 450L
     }
 
     private lateinit var store: SignatureStore
@@ -77,6 +80,14 @@ class KeyboardService : InputMethodService() {
     private var page = Page.LETTERS
     private var shift = Shift.OFF
     private var lastShiftTap = 0L
+
+    /** Solange ⇧ gehalten wird: War sie vorher schon an? Kam schon ein Buchstabe? */
+    private var shiftWasOn = false
+    private var typedWhileShiftHeld = false
+    private val lockShift = Runnable {
+        if (store.haptics) shiftKey?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        setShift(Shift.LOCK)
+    }
 
     private var messageView: TextView? = null
     private val hideMessage = Runnable { messageView?.visibility = View.GONE }
@@ -203,7 +214,8 @@ class KeyboardService : InputMethodService() {
             Page.LETTERS -> {
                 keys.addView(row("qwertzuiopü".map { letterKey(it) }))
                 keys.addView(row("asdfghjklöä".map { letterKey(it) }))
-                val sk = key(shiftLabel(), 1.5f, Kind.SPECIAL) { onShiftTap() }
+                @SuppressLint("ClickableViewAccessibility")
+                val sk = key(shiftLabel(), 1.5f, Kind.SPECIAL) {}.apply { setOnTouchListener(::onShiftTouch) }
                 shiftKey = sk
                 keys.addView(
                     row(
@@ -231,7 +243,7 @@ class KeyboardService : InputMethodService() {
 
             Page.SYMBOLS2 -> {
                 keys.addView(row("[]{}<>^~|\\".map { charKey(it.toString()) }))
-                keys.addView(row("\$`=_+-#%*&".map { charKey(it.toString()) }))
+                keys.addView(row("§`=_+-#\$*&".map { charKey(it.toString()) }))
                 keys.addView(
                     row(
                         listOf(key("123", 1.5f, Kind.SPECIAL) { setPage(Page.SYMBOLS) }) +
@@ -371,7 +383,7 @@ class KeyboardService : InputMethodService() {
                     if (onLongPress != null) {
                         // Mit Langdruck: erst beim Loslassen entscheiden, was gemeint war.
                         longPressed = false
-                        this@KeyView.postDelayed(longPress, 450)
+                        this@KeyView.postDelayed(longPress, LONG_PRESS_MS)
                     } else {
                         onTap()
                         if (repeat) this@KeyView.postDelayed(repeater, 380)
@@ -437,23 +449,47 @@ class KeyboardService : InputMethodService() {
         refreshShiftKey()
     }
 
-    private fun onShiftTap() {
-        val now = SystemClock.uptimeMillis()
-        val doubleTap = now - lastShiftTap < 350
-        lastShiftTap = now
-        setShift(
-            when {
-                shift == Shift.LOCK -> Shift.OFF
-                doubleTap -> Shift.LOCK
-                shift == Shift.ONCE -> Shift.OFF
-                else -> Shift.ONCE
+    /**
+     * Antippen: Der nächste Buchstabe wird groß. Doppelt antippen oder halten: alle, bis zum nächsten
+     * Antippen. Kommt beim Halten vorher schon ein Buchstabe, gilt sie wie am PC bis zum Loslassen.
+     *
+     * Sie wirkt schon beim Berühren. Sonst bliebe der Buchstabe klein, wenn jemand schnell tippt.
+     */
+    private fun onShiftTouch(key: View, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                key.isPressed = true
+                if (store.haptics) key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                val now = SystemClock.uptimeMillis()
+                val doubleTap = now - lastShiftTap < 350
+                lastShiftTap = now
+                shiftWasOn = shift == Shift.ONCE
+                setShift(
+                    when {
+                        shift == Shift.LOCK -> Shift.OFF
+                        doubleTap -> Shift.LOCK
+                        else -> Shift.ONCE
+                    }
+                )
+                if (shift == Shift.ONCE) key.postDelayed(lockShift, LONG_PRESS_MS)
             }
-        )
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                key.isPressed = false
+                key.removeCallbacks(lockShift)
+                if (typedWhileShiftHeld) {
+                    updateAutoCap()
+                } else if (shiftWasOn && shift == Shift.ONCE) {
+                    setShift(Shift.OFF) // Erst jetzt, denn beim Berühren konnte es noch ein Halten werden.
+                }
+                typedWhileShiftHeld = false
+            }
+        }
+        return true
     }
 
     /** Großbuchstabe am Satzanfang, wenn das Feld das wünscht. */
     private fun updateAutoCap() {
-        if (shift == Shift.LOCK) return
+        if (shift == Shift.LOCK || shiftKey?.isPressed == true) return
         val info = currentInputEditorInfo
         val ic = currentInputConnection
         val caps = if (info != null && ic != null && info.inputType != InputType.TYPE_NULL) {
@@ -508,7 +544,12 @@ class KeyboardService : InputMethodService() {
 
     private fun onLetter(c: Char) {
         type(shiftedText(c))
-        if (shift == Shift.ONCE) setShift(Shift.OFF)
+        if (shiftKey?.isPressed == true) {
+            typedWhileShiftHeld = true
+            shiftKey?.removeCallbacks(lockShift)
+        } else if (shift == Shift.ONCE) {
+            setShift(Shift.OFF)
+        }
     }
 
     internal fun onChar(s: String) {

@@ -39,6 +39,8 @@ Robolectric lädt beim ersten Lauf das Android-Image (~150 MB) aus Maven Central
   Android 13 nicht an, denn das System unterdrückt ihn bei Apps ohne Benachrichtigungsrecht, die nicht
   im Vordergrund sind, und eine Tastatur zählt nicht dazu. In den Activities sind Toasts richtig. Ab
   Android 12 zeigen sie nur zwei Zeilen, rund 65 Zeichen: kurz halten, das Wichtigste zuerst.
+- Die Umschalttaste hat eine eigene Berührungslogik (`onShiftTouch`), weil sie schon beim Berühren
+  wirken muss. Tasten mit Langdruck entscheiden sonst erst beim Loslassen.
 - `SignatureStore`: alle Einstellungen in SharedPreferences. `TaskerReceiver`: Broadcast-API,
   Signatur ändern nur mit Token. `SettingsActivity`: Einrichtung, UI ebenfalls programmatisch;
   speichert beim Verlassen alle Felder, die Signatur aber nur, wenn sie dort geändert wurde

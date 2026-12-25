@@ -24,7 +24,7 @@ import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.time.Duration
 
-/** Die offene Tastatur mit echten Berührungen. */
+/** Die offene Tastatur mit echten Berührungen: Umschalttaste, Symbolseiten, Meldungen. */
 @RunWith(RobolectricTestRunner::class)
 class KeyboardViewTest {
 
@@ -98,6 +98,92 @@ class KeyboardViewTest {
 
     /** Tippt auf der Buchstabenseite, samt Leertaste und Punkt. */
     private fun type(s: String) = s.forEach { tap(if (it == ' ') "␣" else it.toString()) }
+
+    // ------------------------------------------------------------------ Umschalttaste
+
+    @Test
+    fun oneTapMakesOneLetterBig() {
+        open()
+        tap("⇧")
+        type("okay")
+        assertEquals("Okay", editor.toString())
+    }
+
+    @Test
+    fun doubleTapKeepsLettersBigUntilNextTap() {
+        open()
+        tap("⇧"); idle(100); tap("⇧")
+        type("okay so")
+        tap("⇪"); idle(500)
+        type("geht es")
+        assertEquals("OKAY SOgeht es", editor.toString())
+    }
+
+    @Test
+    fun holdingShiftKeepsLettersBigUntilNextTap() {
+        open()
+        press("⇧"); idle(500); release("⇧")
+        type("okay so")
+        // Auch wer beim Ausschalten lange drückt, schaltet aus.
+        press("⇪"); idle(600); release("⇪")
+        type("geht es")
+        assertEquals("OKAY SOgeht es", editor.toString())
+    }
+
+    /** Am Satzanfang ist ⇧ schon von selbst an. Antippen schaltet sie aus, alles andere wirkt wie sonst. */
+    @Test
+    fun shiftAtSentenceStart() {
+        val sentences = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        fun typed(shift: () -> Unit): String {
+            editor.clear()
+            open(sentences)
+            shift()
+            return editor.toString()
+        }
+        assertEquals("Okay", typed { type("okay") })
+        assertEquals("okay", typed { tap("⇧"); type("okay") })
+        assertEquals("OKAY", typed { tap("⇧"); idle(100); tap("⇧"); type("okay") })
+        assertEquals("OKAY", typed { press("⇧"); idle(500); release("⇧"); type("okay") })
+        assertEquals("OKay. So", typed { press("⇧"); type("ok"); release("⇧"); type("ay. so") })
+    }
+
+    /** Wie am PC: groß, solange ⇧ gedrückt ist, danach wieder klein. */
+    @Test
+    fun lettersTypedWhileHoldingShiftAreBig() {
+        open()
+        press("⇧")
+        type("okay so")
+        idle(600)
+        type("x")
+        release("⇧")
+        type("geht es")
+        assertEquals("OKAY SOXgeht es", editor.toString())
+    }
+
+    /** Wer schnell tippt, berührt den Buchstaben, bevor ⇧ losgelassen ist. */
+    @Test
+    fun shiftWorksOnTouch() {
+        open()
+        press("⇧"); press("o"); release("⇧"); release("o")
+        type("kay")
+        assertEquals("Okay", editor.toString())
+    }
+
+    // ------------------------------------------------------------------ Symbolseiten
+
+    @Test
+    fun paragraphSignIsThereAndNoOtherCharacterIsLost() {
+        open()
+        val offered = HashSet<String>()
+        for (page in listOf("123", "=\\<")) {
+            tap(page)
+            offered += texts().map { it.text.toString() }
+        }
+        val expected = "§\$€@#%&-+()/*\"':;!?[]{}<>^~|\\`=_.,1234567890"
+        assertEquals("", expected.filter { it.toString() !in offered })
+        tap("§"); tap("\$")
+        assertEquals("§\$", editor.toString())
+    }
 
     // ------------------------------------------------------------------ Meldungen
 
