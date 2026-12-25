@@ -46,11 +46,6 @@ class TermuxLogicTest {
         assertEquals("a\nb", TermuxLogic.normalizeOutput("a\nb\n"))
         assertEquals("a\n", TermuxLogic.normalizeOutput("a\n\n"))
         assertEquals("a", TermuxLogic.normalizeOutput("a\r\n"))
-        val t = TermuxTarget("com.chat", 7, TermuxMode.FIELD, "hallo")
-        assertTrue(TermuxLogic.canApply(t, "com.chat", 7, "hallo"))
-        assertFalse(TermuxLogic.canApply(t, "com.chat", 7, "hallo!"))
-        assertFalse(TermuxLogic.canApply(t, "com.other", 7, "hallo"))
-        assertFalse(TermuxLogic.canApply(t, "com.chat", 8, "hallo"))
     }
 
     @Test
@@ -105,6 +100,9 @@ class TermuxLogicTest {
 
             fun action(name: String, input: String) = bash(home, File(actions, name).path, stdin = input).second
             assertEquals("Hallo Welt!\n\nZweiter Absatz\n", action("standard", "Hallo   Welt!   \n\n\n\nZweiter  Absatz  \n"))
+            // Einrückungen bleiben, sonst wären YAML und Code danach kaputt.
+            assertEquals("jobs:\n  build:\n    - name: Test\n\n\tTab\n",
+                action("standard", "jobs:\n  build:  \n    - name:   Test\n\n\n\tTab\n"))
             // Umlaute werden groß; für "ß" gibt es in sed keinen Großbuchstaben.
             assertEquals("GRÜßE ÄUßERN\n", action("grossbuchstaben", "grüße äußern\n"))
             assertEquals("- eins\n\n- zwei\n", action("liste", "eins\n\nzwei\n"))

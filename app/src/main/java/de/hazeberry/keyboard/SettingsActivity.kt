@@ -184,8 +184,9 @@ class SettingsActivity : Activity() {
             note(
                 "Mit Termux kann die Tastatur eigene Skripte ausführen: Tippen auf ▶ schickt den " +
                     "markierten Text (oder das ganze Feld) an die Standard-Aktion und setzt das Ergebnis " +
-                    "ein. Lange drücken zeigt alle Aktionen. Kürzel wie ;;datum werden nach der Leertaste " +
-                    "ersetzt.\n\n" +
+                    "ein. Lange drücken zeigt alle Aktionen. Die mitgelieferte Aktion „standard“ entfernt " +
+                    "nur überflüssige Leerzeichen und Leerzeilen. Kürzel wie ;;datum werden nach der " +
+                    "Leertaste ersetzt.\n\n" +
                     "Die Skripte liegen in Termux unter ~/.tastatur/ (Text über stdin, Ergebnis über " +
                     "stdout). Die Tastatur selbst liest keine Dateien und hat kein Internet; was ein " +
                     "Skript tut, bestimmst du.\n\n" +

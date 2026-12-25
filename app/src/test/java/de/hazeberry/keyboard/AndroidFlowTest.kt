@@ -22,7 +22,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.RadioButton
 import android.widget.TextView
-import android.inputmethodservice.InputMethodService
 import net.lingala.zip4j.model.ZipParameters
 import net.lingala.zip4j.model.enums.AesKeyStrength
 import net.lingala.zip4j.model.enums.EncryptionMethod
@@ -40,7 +39,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowAlertDialog
-import org.robolectric.shadows.ShadowToast
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -787,13 +785,7 @@ class AndroidFlowTest {
     }
 
     private fun keyboardWith(info: EditorInfo, recorder: Recorder): KeyboardService {
-        val service = Robolectric.buildService(KeyboardService::class.java).create().get()
-        fun set(name: String, value: Any?) {
-            InputMethodService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value)
-        }
-        set("mStartedInputConnection", recorder.connection)
-        set("mInputEditorInfo", info)
-        return service
+        return newKeyboard().apply { connect(recorder.connection, info) }
     }
 
     private fun editor(pkg: String, type: Int = InputType.TYPE_CLASS_TEXT, mimes: Array<String>? = null) =
@@ -882,11 +874,13 @@ class AndroidFlowTest {
         )
         val info = editor("com.example.chat", mimes = arrayOf("image/*"))
         val rec = Recorder()
-        keyboardWith(info, rec).insertPendingFile(info)
+        val keyboard = keyboardWith(info, rec).apply { insertPendingFile(info) }
         assertEquals(1, rec.contents.size)
         assertEquals(img, rec.contents[0].first.contentUri)
         assertEquals(InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, rec.contents[0].second)
-        assertEquals("Die App hat den Anhang nicht angenommen.", ShadowToast.getTextOfLatestToast())
+        // Android meldet das Feld, bevor die Tastatur zu sehen ist. Die Meldung wartet so lange.
+        keyboard.open()
+        assertEquals("Die App hat den Anhang nicht angenommen.", keyboard.message())
         assertNull(FileBridge.takeAttachments("com.example.chat"))
     }
 }

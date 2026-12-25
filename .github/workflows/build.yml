@@ -24,11 +24,56 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      # Robolectric braucht zwei Android-Abbilder (zusammen ~350 MB): 14 wegen robolectric.properties, 15
+      # als neuestes, das es kennt. Es lädt sie sonst in jedem Lauf selbst, ohne zweiten Versuch. Weist
+      # Maven Central einen Abruf ab (etwa 429, zu viele Anfragen), scheitern über 100 Tests.
+      - name: Android-Abbilder aus dem Zwischenspeicher
+        id: abbilder
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-4.14.1-sdk34
+
+      - name: Android-Abbilder laden
+        if: steps.abbilder.outputs.cache-hit != 'true'
+        run: |
+          # Die zweite Quelle ist Googles Spiegel von Maven Central. Die Prüfsummen gelten für beide.
+          laden() {
+            jar=org/robolectric/android-all-instrumented/$1/android-all-instrumented-$1.jar
+            mkdir -p ~/.m2/repository/"$(dirname "$jar")"
+            for quelle in https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+              curl -fsSL --retry 4 --retry-max-time 120 -o ~/.m2/repository/"$jar" "$quelle/$jar" && break
+            done
+            (cd ~/.m2/repository && echo "$2  $jar" | sha256sum -c)
+          }
+          laden 14-robolectric-10818077-i7 3fdac2d463f431c6b8d83b9d0ca739e795de75fffedee648c6761bd4bd864701
+          laden 15-robolectric-12650502-i7 33c2d7cc4186d4605269d5d411fa1818972c5b30a9f70bfbbd3d430b076af52f
+
       - name: Unit-Tests (Dateiformate, PDF)
         run: gradle testDebugUnitTest --no-daemon --stacktrace
 
+      # Android installiert eine APK nur dann über eine ältere, wenn beide denselben Schlüssel haben. Ohne
+      # diesen Schritt bekommt jeder Lauf einen neuen. Fehlt das Secret, etwa in einem Fork, bleibt es dabei.
+      - name: Festen Debug-Schlüssel einsetzen
+        env:
+          DEBUG_KEYSTORE: ${{ secrets.DEBUG_KEYSTORE }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE" ]; then
+            echo "::notice::Das Secret DEBUG_KEYSTORE fehlt. Diese APK lässt sich nicht über eine ältere installieren."
+            exit 0
+          fi
+          mkdir -p ~/.android
+          if ! echo "$DEBUG_KEYSTORE" | base64 -di > ~/.android/debug.keystore ||
+             ! keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey; then
+            echo "::error::Das Secret DEBUG_KEYSTORE ist unvollständig. Bitte den ganzen Text noch einmal einfügen."
+            exit 1
+          fi
+
       - name: Debug-APK bauen
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          # Fingerabdruck der fertigen APK, zum Vergleich mit dem Schlüssel oben
+          "$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner" verify --print-certs app/build/outputs/apk/debug/*.apk
 
       - name: APK als Artefakt hochladen
         uses: actions/upload-artifact@v4

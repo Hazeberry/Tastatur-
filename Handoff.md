@@ -1,6 +1,6 @@
 # Hazeberry Keyboard – Handoff
 
-Die Tabelle fasst die beiden Reviews zusammen und dient als Arbeitsliste für die Umsetzung. Geprüfter Stand ist `main` bei `7158908`. Alle Punkte sind offen. [Repository](https://github.com/Hazeberry/Tastatur-/tree/71589082c7d4c643ebd8f05829a5dccd3d7a2892) · [Termux-Anbindung in PR #4](https://github.com/Hazeberry/Tastatur-/pull/4)
+Die Tabelle fasst die beiden Reviews zusammen und dient als Arbeitsliste für die Umsetzung. Geprüfter Stand ist `main` bei `7158908`. Erledigt sind die Termux-Punkte 2, 3a, 3b und 5 (wie vorgeschlagen: Das Kürzel samt Leerzeichen bleibt stehen) sowie der Timeout aus den Anmerkungen am Ende. Offen sind 1, 4a und 4b. [Repository](https://github.com/Hazeberry/Tastatur-/tree/71589082c7d4c643ebd8f05829a5dccd3d7a2892) · [Termux-Anbindung in PR #4](https://github.com/Hazeberry/Tastatur-/pull/4)
 
 ## Prioritäten
 

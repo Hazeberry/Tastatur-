@@ -24,10 +24,20 @@ data class TermuxResult(
 enum class TermuxMode { SELECTION, FIELD, TRIGGER }
 
 /**
- * Merkt sich, wofür ein laufender Aufruf gestartet wurde. Das Ergebnis wird nur eingesetzt, wenn
- * App, Feld und Text noch genau so sind; sonst landet es in der Zwischenablage.
+ * Merkt sich, wofür ein laufender Aufruf gestartet wurde. Vor dem Einsetzen wird das Ziel noch
+ * einmal gelesen: Nur wenn es gleich ist, kommt das Ergebnis ins Feld, sonst in die Zwischenablage.
  */
-data class TermuxTarget(val packageName: String?, val fieldId: Int, val mode: TermuxMode, val original: String)
+data class TermuxTarget(
+    val packageName: String?,
+    val fieldId: Int,
+    /** Nummer der Eingabesitzung. Im Browser und in Compose-Apps haben alle Felder dieselbe [fieldId]. */
+    val session: Int,
+    val mode: TermuxMode,
+    /** Was das Ergebnis ersetzt: die Markierung, das ganze Feld oder das Kürzel samt Leerzeichen. */
+    val original: String,
+    /** Was davor steht (beim ganzen Feld leer). Derselbe Text kann im Feld mehrmals vorkommen. */
+    val before: String
+)
 
 /**
  * Regeln der Termux-Anbindung, ohne Android-Code (testbar auf dem Rechner).
@@ -96,10 +106,6 @@ object TermuxLogic {
         else -> stdout
     }
 
-    /** Darf das Ergebnis jetzt eingesetzt werden? */
-    fun canApply(target: TermuxTarget, packageName: String?, fieldId: Int, current: String?): Boolean =
-        target.packageName == packageName && target.fieldId == fieldId && current == target.original
-
     /** Kurze, verständliche Fehlermeldung. */
     fun describeFailure(result: TermuxResult): String {
         val errmsg = result.errmsg.orEmpty()
@@ -131,8 +137,8 @@ object TermuxLogic {
         # Aktionen: Text kommt über stdin, Ergebnis über stdout. Name der Datei = Name der Aktion.
         [ -e ~/.tastatur/aktionen/standard ] || cat > ~/.tastatur/aktionen/standard <<'SKRIPT'
         # Standard-Aktion (Tippen auf ▶): Leerzeichen am Zeilenende und doppelte Leerzeichen
-        # entfernen, mehrere Leerzeilen zu einer zusammenfassen.
-        sed -e 's/[[:space:]]*$//' -e 's/  */ /g' | cat -s
+        # entfernen, mehrere Leerzeilen zu einer zusammenfassen. Einrückungen bleiben.
+        sed -E -e 's/[[:space:]]+$//' -e 's/([^[:space:]])  +/\1 /g' | cat -s
         SKRIPT
 
         [ -e ~/.tastatur/aktionen/grossbuchstaben ] || cat > ~/.tastatur/aktionen/grossbuchstaben <<'SKRIPT'

@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.SystemClock
 import android.text.InputType
 import android.text.TextUtils
@@ -23,6 +24,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -53,6 +55,18 @@ class KeyboardService : InputMethodService() {
         /** Nur für Tests: Termux-Aufrufe abfangen. */
         @Volatile
         internal var testTermux: TermuxRunner? = null
+
+        /** So viel Text wird um den Cursor gelesen: ein Zeichen mehr, als an Termux gehen darf. */
+        private const val READ_LIMIT = TermuxLogic.MAX_INPUT + 1
+
+        private const val NO_VISIBLE_CHANGE =
+            "Fertig, ohne sichtbare Änderung. ▶ lange drücken: alle Aktionen."
+
+        /** So lange wartet eine Meldung auf die nächste sichtbare Tastatur. Danach versteht sie niemand mehr. */
+        private const val MESSAGE_WAIT_MS = 3 * 60 * 1000L
+
+        /** So lange muss man ⇧ oder eine Taste mit Langdruck halten. */
+        private const val LONG_PRESS_MS = 450L
     }
 
     private lateinit var store: SignatureStore
@@ -67,18 +81,39 @@ class KeyboardService : InputMethodService() {
     private var shift = Shift.OFF
     private var lastShiftTap = 0L
 
+    /** Solange ⇧ gehalten wird: War sie vorher schon an? Kam schon ein Buchstabe? */
+    private var shiftWasOn = false
+    private var typedWhileShiftHeld = false
+    private val lockShift = Runnable {
+        if (store.haptics) shiftKey?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        setShift(Shift.LOCK)
+    }
+
+    private var messageView: TextView? = null
+    private val hideMessage = Runnable { messageView?.visibility = View.GONE }
+
+    /** Meldung, die auf die nächste sichtbare Tastatur wartet, und seit wann. */
+    private var waitingMessage: String? = null
+    private var waitingSince = 0L
+
     /** Hatte das Eingabefeld zuletzt Text? Der Wechsel auf "leer" gilt als gesendete Nachricht. */
     private var fieldHadText = false
 
     // ------------------------------------------------------------------ Termux-Zustand
     private val termux: TermuxRunner by lazy { testTermux ?: TermuxClient(this) }
 
-    /** Was die Tastatur zuletzt selbst getippt hat (für Kürzel; nie Text, den die App vorgibt). */
+    /** Was der Nutzer zuletzt selbst getippt hat (für Kürzel; nie Text aus Apps, Dateien oder Skripten). */
     private val typedBuffer = StringBuilder()
+
+    /** Zählt jedes Eingabefeld, das Android meldet. Eine eigene Kennung dafür gibt es nicht. */
+    private var inputSession = 0
 
     /** Laufende Termux-Aufrufe und der Name des letzten, für die Statuszeile. */
     private var termuxJobs = 0
     private var termuxLabel: String? = null
+
+    /** Laufende Aktionen mit ihrem Ziel. Wer ungeduldig noch einmal ▶ tippt, startet sie nicht doppelt. */
+    private val runningActions = HashSet<Pair<String, TermuxTarget>>()
 
     /** Aktionsliste aus Termux (null = wird geladen) bzw. Fehlermeldung dazu. */
     private var termuxActions: List<String>? = null
@@ -137,11 +172,36 @@ class KeyboardService : InputMethodService() {
         container.addView(bar)
         container.addView(keys)
 
+        // Liegt über der untersten Tastenreihe und nimmt keine Berührungen an: Man kann weitertippen.
+        val message = TextView(this).apply {
+            tag = "message"
+            textSize = 14f
+            setTextColor(palette.background)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(palette.text)
+            }
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+
         keysContainer = keys
         statusView = status
+        messageView = message
         render()
         refreshStatus()
-        return container
+
+        val wrap = FrameLayout.LayoutParams.WRAP_CONTENT
+        return FrameLayout(this).apply {
+            addView(container, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, wrap))
+            addView(
+                message,
+                FrameLayout.LayoutParams(wrap, wrap, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                    .apply { setMargins(dp(6), 0, dp(6), dp(8)) }
+            )
+        }
     }
 
     private fun render() {
@@ -154,7 +214,8 @@ class KeyboardService : InputMethodService() {
             Page.LETTERS -> {
                 keys.addView(row("qwertzuiopü".map { letterKey(it) }))
                 keys.addView(row("asdfghjklöä".map { letterKey(it) }))
-                val sk = key(shiftLabel(), 1.5f, Kind.SPECIAL) { onShiftTap() }
+                @SuppressLint("ClickableViewAccessibility")
+                val sk = key(shiftLabel(), 1.5f, Kind.SPECIAL) {}.apply { setOnTouchListener(::onShiftTouch) }
                 shiftKey = sk
                 keys.addView(
                     row(
@@ -182,7 +243,7 @@ class KeyboardService : InputMethodService() {
 
             Page.SYMBOLS2 -> {
                 keys.addView(row("[]{}<>^~|\\".map { charKey(it.toString()) }))
-                keys.addView(row("\$`=_+-#%*&".map { charKey(it.toString()) }))
+                keys.addView(row("§`=_+-#\$*&".map { charKey(it.toString()) }))
                 keys.addView(
                     row(
                         listOf(key("123", 1.5f, Kind.SPECIAL) { setPage(Page.SYMBOLS) }) +
@@ -322,7 +383,7 @@ class KeyboardService : InputMethodService() {
                     if (onLongPress != null) {
                         // Mit Langdruck: erst beim Loslassen entscheiden, was gemeint war.
                         longPressed = false
-                        this@KeyView.postDelayed(longPress, 450)
+                        this@KeyView.postDelayed(longPress, LONG_PRESS_MS)
                     } else {
                         onTap()
                         if (repeat) this@KeyView.postDelayed(repeater, 380)
@@ -388,23 +449,47 @@ class KeyboardService : InputMethodService() {
         refreshShiftKey()
     }
 
-    private fun onShiftTap() {
-        val now = SystemClock.uptimeMillis()
-        val doubleTap = now - lastShiftTap < 350
-        lastShiftTap = now
-        setShift(
-            when {
-                shift == Shift.LOCK -> Shift.OFF
-                doubleTap -> Shift.LOCK
-                shift == Shift.ONCE -> Shift.OFF
-                else -> Shift.ONCE
+    /**
+     * Antippen: Der nächste Buchstabe wird groß. Doppelt antippen oder halten: alle, bis zum nächsten
+     * Antippen. Kommt beim Halten vorher schon ein Buchstabe, gilt sie wie am PC bis zum Loslassen.
+     *
+     * Sie wirkt schon beim Berühren. Sonst bliebe der Buchstabe klein, wenn jemand schnell tippt.
+     */
+    private fun onShiftTouch(key: View, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                key.isPressed = true
+                if (store.haptics) key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                val now = SystemClock.uptimeMillis()
+                val doubleTap = now - lastShiftTap < 350
+                lastShiftTap = now
+                shiftWasOn = shift == Shift.ONCE
+                setShift(
+                    when {
+                        shift == Shift.LOCK -> Shift.OFF
+                        doubleTap -> Shift.LOCK
+                        else -> Shift.ONCE
+                    }
+                )
+                if (shift == Shift.ONCE) key.postDelayed(lockShift, LONG_PRESS_MS)
             }
-        )
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                key.isPressed = false
+                key.removeCallbacks(lockShift)
+                if (typedWhileShiftHeld) {
+                    updateAutoCap()
+                } else if (shiftWasOn && shift == Shift.ONCE) {
+                    setShift(Shift.OFF) // Erst jetzt, denn beim Berühren konnte es noch ein Halten werden.
+                }
+                typedWhileShiftHeld = false
+            }
+        }
+        return true
     }
 
     /** Großbuchstabe am Satzanfang, wenn das Feld das wünscht. */
     private fun updateAutoCap() {
-        if (shift == Shift.LOCK) return
+        if (shift == Shift.LOCK || shiftKey?.isPressed == true) return
         val info = currentInputEditorInfo
         val ic = currentInputConnection
         val caps = if (info != null && ic != null && info.inputType != InputType.TYPE_NULL) {
@@ -437,8 +522,8 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    /** Tippt Text. Ist das Feld leer und die Signatur fällig, kommt sie davor. */
-    private fun type(text: String) {
+    /** Setzt Text ein. Ist das Feld leer und die Signatur fällig, kommt sie davor. */
+    private fun insertText(text: String) {
         val ic = currentInputConnection ?: return
         if (!isSensitiveField() && isFieldEmpty()) {
             store.takeDueSignature()?.let {
@@ -448,13 +533,23 @@ class KeyboardService : InputMethodService() {
         }
         ic.commitText(text, 1)
         fieldHadText = true
+    }
+
+    /** Vom Nutzer getippt. Nur das zählt für Kürzel. */
+    private fun type(text: String) {
+        insertText(text)
         typedBuffer.append(text)
         if (typedBuffer.length > 80) typedBuffer.delete(0, typedBuffer.length - 80)
     }
 
     private fun onLetter(c: Char) {
         type(shiftedText(c))
-        if (shift == Shift.ONCE) setShift(Shift.OFF)
+        if (shiftKey?.isPressed == true) {
+            typedWhileShiftHeld = true
+            shiftKey?.removeCallbacks(lockShift)
+        } else if (shift == Shift.ONCE) {
+            setShift(Shift.OFF)
+        }
     }
 
     internal fun onChar(s: String) {
@@ -518,13 +613,12 @@ class KeyboardService : InputMethodService() {
         try {
             startActivity(intent)
         } catch (e: Exception) {
-            Toast.makeText(this, "Dateidialog konnte nicht geöffnet werden.", Toast.LENGTH_SHORT)
-                .show()
+            showMessage("Dateidialog konnte nicht geöffnet werden.")
         }
     }
 
     /**
-     * Tippt zuvor gewählte Dateien ein, sobald die App, aus der 📁 kam, wieder ein Eingabefeld
+     * Setzt zuvor gewählte Dateien ein, sobald die App, aus der 📁 kam, wieder ein Eingabefeld
      * hat. Das klappt auch, wenn die Tastatur dabei noch nicht sichtbar ist.
      */
     internal fun insertPendingFile(info: EditorInfo?) {
@@ -534,7 +628,7 @@ class KeyboardService : InputMethodService() {
         // Dateiinhalt gehört nie in ein Passwortfeld. Er wartet, bis ein normales Feld kommt.
         if (isSensitiveField()) return
         FileBridge.take(info.packageName)?.let { text ->
-            type(text)
+            insertText(text)
             updateAutoCap()
         }
         FileBridge.takeAttachments(info.packageName)?.let { list ->
@@ -550,11 +644,7 @@ class KeyboardService : InputMethodService() {
                 if (!ok) rejected++
             }
             if (rejected > 0) {
-                Toast.makeText(
-                    this,
-                    "Die App hat ${if (rejected == 1) "den Anhang" else "$rejected Anhänge"} nicht angenommen.",
-                    Toast.LENGTH_LONG
-                ).show()
+                showMessage("Die App hat ${if (rejected == 1) "den Anhang" else "$rejected Anhänge"} nicht angenommen.")
             }
         }
     }
@@ -570,7 +660,7 @@ class KeyboardService : InputMethodService() {
     private fun runDefaultAction() {
         val name = store.termuxAction.trim()
         if (!TermuxLogic.isValidActionName(name)) {
-            toast("Ungültiger Name der Standard-Aktion. Bitte in den Einstellungen prüfen.")
+            showMessage("Ungültiger Name der Standard-Aktion. Bitte in den Einstellungen prüfen.")
             return
         }
         runAction(name)
@@ -643,43 +733,87 @@ class KeyboardService : InputMethodService() {
     internal fun runAction(name: String) {
         val ic = currentInputConnection ?: return
         if (isSensitiveField()) {
-            toast("Termux-Aktionen sind in Passwortfeldern gesperrt.")
+            showMessage("Termux-Aktionen sind in Passwortfeldern gesperrt.")
             return
         }
-        val selected = ic.getSelectedText(0)?.toString()
-        val (mode, input) = if (!selected.isNullOrEmpty()) {
-            TermuxMode.SELECTION to selected
-        } else {
-            TermuxMode.FIELD to (fullFieldText() ?: return)
-        }
-        if (input.length > TermuxLogic.MAX_INPUT) {
-            toast("Zu viel Text für Termux (höchstens ${TermuxLogic.MAX_INPUT / 1000}.000 Zeichen).")
+        val target = readTarget(if (ic.getSelectedText(0).isNullOrEmpty()) TermuxMode.FIELD else TermuxMode.SELECTION)
+        if (target == null) {
+            showMessage("Feld nicht vollständig lesbar. Bitte den Text markieren, dann ▶.")
             return
         }
-        val target = targetFor(mode, input)
-        startTermux(name, TermuxLogic.actionCommand(name), input) { applyTermuxResult(target, it) }
+        if (target.original.length > TermuxLogic.MAX_INPUT) {
+            showMessage("Zu viel Text für Termux (höchstens ${TermuxLogic.MAX_INPUT / 1000}.000 Zeichen).")
+            return
+        }
+        val job = name to target
+        if (!runningActions.add(job)) {
+            showMessage("Läuft noch: $name")
+            return
+        }
+        startTermux(name, TermuxLogic.actionCommand(name), target.original) {
+            runningActions.remove(job)
+            applyTermuxResult(target, it)
+        }
     }
 
     /** Kürzel vor dem Cursor, das der Nutzer gerade selbst getippt hat, oder null. */
-    private fun pendingTrigger(): String? {
+    private fun pendingTrigger(): TermuxTarget? {
         if (!store.termuxEnabled || !store.termuxTriggers || isSensitiveField()) return null
         val before = currentInputConnection?.getTextBeforeCursor(48, 0) ?: return null
-        return TermuxLogic.findTrigger(before, typedBuffer)
+        val token = TermuxLogic.findTrigger(before, typedBuffer) ?: return null
+        return readTarget(TermuxMode.TRIGGER, ";;$token")
     }
 
-    private fun runTrigger(token: String) {
-        // Erwartet vor dem Cursor: das Kürzel und das eben getippte Leerzeichen.
-        val target = targetFor(TermuxMode.TRIGGER, ";;$token ")
-        startTermux(";;$token", TermuxLogic.triggerCommand(token), null) { applyTermuxResult(target, it) }
+    /** [typed]: das Kürzel, wie es vor dem Leerzeichen dastand. Ersetzt wird beides zusammen. */
+    private fun runTrigger(typed: TermuxTarget) {
+        val token = typed.original.removePrefix(";;")
+        val target = typed.copy(original = "${typed.original} ")
+        startTermux(typed.original, TermuxLogic.triggerCommand(token), null) { applyTermuxResult(target, it) }
     }
 
-    private fun targetFor(mode: TermuxMode, original: String) = TermuxTarget(
-        currentInputEditorInfo?.packageName, currentInputEditorInfo?.fieldId ?: 0, mode, original
-    )
+    /**
+     * Liest das Ziel eines Aufrufs, so wie es jetzt im Feld steht: beim Start und noch einmal vor
+     * dem Einsetzen. Null, wenn die App es nicht eindeutig hergibt. [trigger]: was bei
+     * [TermuxMode.TRIGGER] direkt vor dem Cursor stehen muss.
+     */
+    private fun readTarget(mode: TermuxMode, trigger: String = ""): TermuxTarget? {
+        val ic = currentInputConnection ?: return null
+        val before = ic.getTextBeforeCursor(READ_LIMIT, 0)?.toString() ?: return null
+        val selected = ic.getSelectedText(0)?.toString().orEmpty()
+        val (original, place) = when (mode) {
+            TermuxMode.SELECTION -> selected to before
+            TermuxMode.FIELD -> (completeFieldText(ic, before, selected) ?: return null) to ""
+            TermuxMode.TRIGGER -> {
+                // Eine Markierung hinter dem Kürzel würde beim Einsetzen mit überschrieben.
+                if (selected.isNotEmpty() || !before.endsWith(trigger)) return null
+                trigger to before.removeSuffix(trigger)
+            }
+        }
+        val info = currentInputEditorInfo
+        return TermuxTarget(info?.packageName, info?.fieldId ?: 0, inputSession, mode, original, place)
+    }
+
+    /**
+     * Ganzer Text des Felds, aber nur, wenn er sicher vollständig ist, sonst null. Eine App darf
+     * einen Ausschnitt liefern, auch ohne es zu melden (`hintMaxChars` ist nur eine Bitte). Deshalb
+     * muss er sich mit dem Text rund um den Cursor decken.
+     */
+    private fun completeFieldText(ic: InputConnection, before: String, selected: String): String? {
+        val extract = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = READ_LIMIT }, 0)
+        val text = extract?.text?.toString() ?: return null
+        // Teiländerung: Anfang und Ende gesetzt. Beim ganzen Text steht der Anfang auf -1 (das Ende
+        // nicht immer); manche Editoren setzen beides nie, also 0. Dann entscheidet der Vergleich.
+        val partial = extract.partialStartOffset >= 0 && extract.partialEndOffset > 0
+        if (extract.startOffset != 0 || partial) return null
+        if (text.length > TermuxLogic.MAX_INPUT) return text // Zu lang für Termux, vollständig oder nicht.
+        val after = ic.getTextAfterCursor(READ_LIMIT, 0) ?: return null
+        return text.takeIf { it == "$before$selected$after" }
+    }
 
     private fun startTermux(label: String, args: List<String>, stdin: String?, done: (TermuxResult) -> Unit) {
         termuxJobs++
         termuxLabel = label
+        hideMessage.run() // Gehört zu einem früheren Aufruf.
         refreshStatus()
         termux.run(label, args, stdin) { result ->
             termuxJobs = (termuxJobs - 1).coerceAtLeast(0)
@@ -688,70 +822,111 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    /** Setzt das Ergebnis nur ein, wenn sich App, Feld und Text seit dem Start nicht geändert haben. */
+    /** Setzt das Ergebnis nur ein, wenn das Ziel noch genau so dasteht wie beim Start. */
     private fun applyTermuxResult(target: TermuxTarget, result: TermuxResult) {
         if (!result.success) {
-            toast(TermuxLogic.describeFailure(result))
+            showMessage(TermuxLogic.describeFailure(result))
             return
         }
         val text = TermuxLogic.normalizeOutput(result.stdout)
-        if (text.isBlank() && target.mode != TermuxMode.TRIGGER && target.original.isNotBlank()) {
-            toast("Das Skript hat nichts ausgegeben. Der Text bleibt unverändert.")
+        // Ein Kürzel darf bewusst nur Leerraum liefern (Tabulator), aber nicht gar nichts.
+        val nothing = if (target.mode == TermuxMode.TRIGGER) text.isEmpty() else text.isBlank()
+        if (nothing && target.original.isNotBlank()) {
+            showMessage("Das Skript hat nichts ausgegeben. Der Text bleibt unverändert.")
             return
         }
-        if (result.stdoutTruncated) toast("Ausgabe gekürzt (Termux liefert höchstens 100 KB).")
+        // ▶ muss sich immer melden, wenn man am Text nichts sieht. Sonst wirkt die Taste kaputt.
+        val action = target.mode != TermuxMode.TRIGGER
+        if (action && text == target.original) {
+            showMessage(if (text.isEmpty()) "Das Feld ist leer, und das Skript hat nichts ausgegeben." else NO_VISIBLE_CHANGE)
+            return
+        }
+        if (result.stdoutTruncated) {
+            // Termux behält nur das Ende. Ohne ihren Anfang darf die Ausgabe keinen Text ersetzen.
+            if (action && target.original.isNotEmpty()) {
+                copyToClipboard(text, "der Anfang fehlt (zu lang)")
+                return
+            }
+            showMessage("Ausgabe zu lang für Termux, der Anfang fehlt.")
+        }
 
         val ic = currentInputConnection
-        val info = currentInputEditorInfo
-        val current = when (target.mode) {
-            TermuxMode.SELECTION -> ic?.getSelectedText(0)?.toString()
-            TermuxMode.FIELD -> fullFieldText()
-            TermuxMode.TRIGGER -> ic?.getTextBeforeCursor(target.original.length, 0)?.toString()
-        }
-        if (ic == null || isSensitiveField() ||
-            !TermuxLogic.canApply(target, info?.packageName, info?.fieldId ?: 0, current)
-        ) {
-            copyToClipboard(text)
-            toast("Der Text hat sich inzwischen geändert. Das Ergebnis liegt in der Zwischenablage.")
+        if (ic == null || isSensitiveField() || readTarget(target.mode, target.original) != target) {
+            copyToClipboard(text, "das Feld hat sich geändert")
             return
         }
-        ic.beginBatchEdit()
         when (target.mode) {
             TermuxMode.SELECTION -> ic.commitText(text, 1)
             TermuxMode.FIELD -> if (target.original.isEmpty()) {
-                type(text)
-            } else {
-                ic.setSelection(0, target.original.length)
-                ic.commitText(text, 1)
+                insertText(text)
+            } else if (!replaceWholeField(ic, target.original, text)) {
+                copyToClipboard(text, "die App lehnt das Ersetzen ab")
+                return
             }
             TermuxMode.TRIGGER -> {
+                ic.beginBatchEdit()
                 ic.deleteSurroundingText(target.original.length, 0)
                 ic.commitText("$text ", 1)
+                ic.endBatchEdit()
             }
         }
-        ic.endBatchEdit()
+        // Das Eingesetzte hat niemand getippt, es darf also kein Kürzel auslösen.
+        typedBuffer.setLength(0)
         fieldHadText = !isFieldEmpty()
         updateAutoCap()
+        if (action && target.original.isNotEmpty() && text.trimEnd() == target.original.trimEnd()) {
+            showMessage(NO_VISIBLE_CHANGE) // Nur Leerraum am Ende ist weggefallen oder dazugekommen.
+        }
     }
 
-    /** Ganzer Text des Felds (oder null, wenn die App ihn nicht herausgibt). */
-    private fun fullFieldText(): String? {
-        val ic = currentInputConnection ?: return null
-        val request = ExtractedTextRequest().apply { hintMaxChars = TermuxLogic.MAX_INPUT + 1 }
-        ic.getExtractedText(request, 0)?.text?.let { return it.toString() }
-        val before = ic.getTextBeforeCursor(TermuxLogic.MAX_INPUT + 1, 0) ?: return null
-        val selected = ic.getSelectedText(0) ?: ""
-        val after = ic.getTextAfterCursor(TermuxLogic.MAX_INPUT + 1, 0) ?: ""
-        return "$before$selected$after"
+    /**
+     * Ersetzt den ganzen Text, wenn die App ihn markieren lässt. Sonst bleibt das Feld, wie es war.
+     *
+     * Die Rückgabe von `setSelection` sagt auf dem Gerät nur, dass der Aufruf unterwegs ist. Ob die
+     * App ihn befolgt hat, zeigt erst die Markierung selbst. Kein `beginBatchEdit` darum herum:
+     * Compose-Apps markieren dann erst am Ende.
+     */
+    private fun replaceWholeField(ic: InputConnection, original: String, text: String): Boolean {
+        val start = ic.getTextBeforeCursor(READ_LIMIT, 0)?.length ?: return false
+        val end = start + (ic.getSelectedText(0)?.length ?: 0)
+        val selected = ic.setSelection(0, original.length) && ic.getSelectedText(0)?.toString() == original
+        // Bei Ablehnung Cursor zurück: Eine halbe Markierung würde der nächste Buchstabe überschreiben.
+        if (selected) ic.commitText(text, 1) else ic.setSelection(start, end)
+        return selected
     }
 
-    private fun copyToClipboard(text: String) {
+    private fun copyToClipboard(text: String, reason: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("Termux", text))
+        showMessage("Ergebnis in der Zwischenablage, $reason.")
     }
 
-    private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    // ------------------------------------------------------------------ Meldungen
+
+    /**
+     * Zeigt eine Meldung in der Tastatur selbst. Ein Toast käme ab Android 13 nicht an: Das System
+     * unterdrückt ihn bei Apps ohne Benachrichtigungsrecht, sobald sie nicht im Vordergrund sind, und
+     * eine Tastatur gilt nicht als Vordergrund. Ist sie gerade zu, wartet die Meldung.
+     */
+    private fun showMessage(text: String) {
+        val view = messageView
+        if (isInputViewShown && view != null) {
+            view.text = text
+            view.visibility = View.VISIBLE
+            view.removeCallbacks(hideMessage)
+            view.postDelayed(hideMessage, 2000L + 50L * text.length) // Zeit zum Lesen
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+        } else {
+            waitingMessage = text
+            waitingSince = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private fun showWaitingMessage() {
+        val text = waitingMessage ?: return
+        waitingMessage = null
+        if (SystemClock.elapsedRealtime() - waitingSince < MESSAGE_WAIT_MS) showMessage(text)
     }
 
     // ------------------------------------------------------------------ Status
@@ -787,10 +962,14 @@ class KeyboardService : InputMethodService() {
         render()
         updateAutoCap()
         refreshStatus()
+        showWaitingMessage()
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        // Auch bei restarting: So melden Browser und Compose-Apps den Wechsel zu einem anderen Feld.
+        // onStartInputView zählt nicht mit, denn das kommt auch beim bloßen Wieder-Einblenden.
+        inputSession++
         typedBuffer.setLength(0)
         insertPendingFile(attribute)
     }

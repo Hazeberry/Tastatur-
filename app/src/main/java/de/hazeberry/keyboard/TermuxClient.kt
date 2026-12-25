@@ -31,12 +31,13 @@ class TermuxClient(context: Context) : TermuxRunner {
 
     override fun run(label: String, args: List<String>, stdin: String?, callback: (TermuxResult) -> Unit) {
         val id = nextId.incrementAndGet()
-        pending[id] = callback
-        main.postDelayed({ deliver(id, TermuxResult.failure("Termux hat nicht rechtzeitig geantwortet.")) }, TermuxLogic.TIMEOUT_MS)
+        val timeout = Runnable { deliver(id, TermuxResult.failure("Termux hat nicht rechtzeitig geantwortet.")) }
+        pending[id] = Call(callback, timeout)
+        main.postDelayed(timeout, TermuxLogic.TIMEOUT_MS)
 
         if (!isInstalled(app)) return fail(id, "Termux ist nicht installiert.")
         if (!hasPermission(app)) {
-            return fail(id, "Die Tastatur darf Termux noch nicht steuern. Bitte in den Einstellungen die Berechtigung erteilen.")
+            return fail(id, NO_PERMISSION)
         }
 
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
@@ -61,7 +62,7 @@ class TermuxClient(context: Context) : TermuxRunner {
             val started = app.startForegroundService(intent)
             if (started == null) fail(id, "Termux ist nicht installiert oder zu alt (nötig: 0.109 oder neuer).")
         } catch (e: SecurityException) {
-            fail(id, "Die Tastatur darf Termux noch nicht steuern. Bitte in den Einstellungen die Berechtigung erteilen.")
+            fail(id, NO_PERMISSION)
         } catch (e: Exception) {
             fail(id, "Termux konnte nicht gestartet werden (${e.message ?: e.javaClass.simpleName}).")
         }
@@ -70,6 +71,9 @@ class TermuxClient(context: Context) : TermuxRunner {
     private fun fail(id: Int, message: String) {
         main.post { deliver(id, TermuxResult.failure(message)) }
     }
+
+    /** Ein offener Aufruf: wohin mit dem Ergebnis, und die Zeitüberschreitung, die danach entfällt. */
+    private class Call(val callback: (TermuxResult) -> Unit, val timeout: Runnable)
 
     companion object {
         const val PERMISSION = "com.termux.permission.RUN_COMMAND"
@@ -84,13 +88,18 @@ class TermuxClient(context: Context) : TermuxRunner {
         const val EXTRA_PENDING_INTENT = "com.termux.RUN_COMMAND_PENDING_INTENT"
         internal const val EXTRA_ID = "de.hazeberry.keyboard.extra.TERMUX_ID"
 
+        private const val NO_PERMISSION =
+            "Die Tastatur darf Termux noch nicht steuern. Bitte in ihren Einstellungen die Berechtigung erteilen."
+
         private val main = Handler(Looper.getMainLooper())
         private val nextId = AtomicInteger((System.currentTimeMillis() and 0xFFFF).toInt())
-        private val pending = ConcurrentHashMap<Int, (TermuxResult) -> Unit>()
+        private val pending = ConcurrentHashMap<Int, Call>()
 
         /** Liefert das Ergebnis aus; spätere Ergebnisse für dieselbe Nummer werden verworfen. */
         fun deliver(id: Int, result: TermuxResult) {
-            pending.remove(id)?.invoke(result)
+            val call = pending.remove(id) ?: return
+            main.removeCallbacks(call.timeout)
+            call.callback(result)
         }
 
         fun isInstalled(context: Context): Boolean = try {
