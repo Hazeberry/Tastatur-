@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.icu.text.BreakIterator
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.SystemClock
@@ -104,6 +105,9 @@ class KeyboardService : InputMethodService() {
 
     /** Was der Nutzer zuletzt selbst getippt hat (für Kürzel; nie Text aus Apps, Dateien oder Skripten). */
     private val typedBuffer = StringBuilder()
+
+    /** Kürzel, auf deren Ersatztext die Tastatur gerade wartet. */
+    private val openTriggers = ArrayList<OpenTrigger>()
 
     /** Zählt jedes Eingabefeld, das Android meldet. Eine eigene Kennung dafür gibt es nicht. */
     private var inputSession = 0
@@ -540,6 +544,7 @@ class KeyboardService : InputMethodService() {
         insertText(text)
         typedBuffer.append(text)
         if (typedBuffer.length > 80) typedBuffer.delete(0, typedBuffer.length - 80)
+        openTriggers.forEach { it.typedOn.append(text) }
     }
 
     private fun onLetter(c: Char) {
@@ -560,20 +565,33 @@ class KeyboardService : InputMethodService() {
         trigger?.let { runTrigger(it) }
     }
 
-    private fun backspace() {
+    internal fun backspace() {
         val ic = currentInputConnection ?: return
-        if (typedBuffer.isNotEmpty()) typedBuffer.setLength(typedBuffer.length - 1)
-        if (ic.getSelectedText(0).isNullOrEmpty()) {
-            ic.deleteSurroundingText(1, 0)
+        val count = if (ic.getSelectedText(0).isNullOrEmpty()) lastCharLength(ic) else 0
+        if (count > 0) {
+            ic.deleteSurroundingText(count, 0)
+            openTriggers.forEach { it.deleted(count) }
         } else {
             ic.commitText("", 1)
         }
+        typedBuffer.setLength((typedBuffer.length - count.coerceAtLeast(1)).coerceAtLeast(0))
         // Selbst leer gelöscht zählt nicht als gesendete Nachricht.
         fieldHadText = !isFieldEmpty()
         updateAutoCap()
     }
 
-    private fun enter() {
+    /**
+     * Länge des sichtbaren Zeichens vor dem Cursor. Ein Emoji besteht intern aus mehreren Zeichen;
+     * wird nur das letzte gelöscht, bleibt ein kaputter Rest stehen.
+     */
+    private fun lastCharLength(ic: InputConnection): Int {
+        val before = ic.getTextBeforeCursor(64, 0)?.toString()
+        if (before.isNullOrEmpty()) return 1 // Manche Apps verraten ihren Text nicht, löschen aber trotzdem.
+        val chars = BreakIterator.getCharacterInstance().apply { setText(before) }
+        return chars.last() - chars.previous()
+    }
+
+    internal fun enter() {
         val ic = currentInputConnection ?: return
         val options = currentInputEditorInfo?.imeOptions ?: 0
         val action = options and EditorInfo.IME_MASK_ACTION
@@ -585,6 +603,7 @@ class KeyboardService : InputMethodService() {
             ic.performEditorAction(action)
         } else {
             sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            openTriggers.forEach { it.typedOn.append('\n') }
         }
         updateAutoCap()
     }
@@ -767,8 +786,12 @@ class KeyboardService : InputMethodService() {
     /** [typed]: das Kürzel, wie es vor dem Leerzeichen dastand. Ersetzt wird beides zusammen. */
     private fun runTrigger(typed: TermuxTarget) {
         val token = typed.original.removePrefix(";;")
-        val target = typed.copy(original = "${typed.original} ")
-        startTermux(typed.original, TermuxLogic.triggerCommand(token), null) { applyTermuxResult(target, it) }
+        val open = OpenTrigger(typed.copy(original = "${typed.original} "))
+        openTriggers.add(open)
+        startTermux(typed.original, TermuxLogic.triggerCommand(token), null) {
+            openTriggers.remove(open)
+            applyTermuxResult(open.target, it, open)
+        }
     }
 
     /**
@@ -822,8 +845,11 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    /** Setzt das Ergebnis nur ein, wenn das Ziel noch genau so dasteht wie beim Start. */
-    private fun applyTermuxResult(target: TermuxTarget, result: TermuxResult) {
+    /**
+     * Setzt das Ergebnis nur ein, wenn das Ziel noch genau so dasteht wie beim Start. Hinter einem
+     * Kürzel ([open]) darf inzwischen weitergetippt worden sein.
+     */
+    private fun applyTermuxResult(target: TermuxTarget, result: TermuxResult, open: OpenTrigger? = null) {
         if (!result.success) {
             showMessage(TermuxLogic.describeFailure(result))
             return
@@ -851,10 +877,12 @@ class KeyboardService : InputMethodService() {
         }
 
         val ic = currentInputConnection
-        if (ic == null || isSensitiveField() || readTarget(target.mode, target.original) != target) {
+        val expected = open?.expected() ?: target
+        if (ic == null || isSensitiveField() || readTarget(target.mode, expected.original) != expected) {
             copyToClipboard(text, "das Feld hat sich geändert")
             return
         }
+        val typedOn = open?.typedOn?.toString().orEmpty()
         when (target.mode) {
             TermuxMode.SELECTION -> ic.commitText(text, 1)
             TermuxMode.FIELD -> if (target.original.isEmpty()) {
@@ -865,15 +893,17 @@ class KeyboardService : InputMethodService() {
             }
             TermuxMode.TRIGGER -> {
                 ic.beginBatchEdit()
-                ic.deleteSurroundingText(target.original.length, 0)
-                ic.commitText("$text ", 1)
+                ic.deleteSurroundingText(expected.original.length, 0)
+                ic.commitText("$text $typedOn", 1)
                 ic.endBatchEdit()
+                if (open != null) openTriggers.forEach { it.otherReplaced(open, "$text ") }
             }
         }
         // Das Eingesetzte hat niemand getippt, es darf also kein Kürzel auslösen.
         typedBuffer.setLength(0)
+        typedBuffer.append(typedOn)
         fieldHadText = !isFieldEmpty()
-        updateAutoCap()
+        if (typedOn.isEmpty()) updateAutoCap() // Mitten im Tippen nicht, sonst ginge ein ⇧ verloren.
         if (action && target.original.isNotEmpty() && text.trimEnd() == target.original.trimEnd()) {
             showMessage(NO_VISIBLE_CHANGE) // Nur Leerraum am Ende ist weggefallen oder dazugekommen.
         }

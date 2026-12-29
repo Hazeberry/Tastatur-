@@ -239,7 +239,8 @@ die Skripte in Termux (`nano`) oder mit jedem Editor über den Dateidialog (Spei
   Zahlen und Rechenzeichen an.
 - Das Ergebnis wird nur eingesetzt, wenn Feld, Text und Markierung noch genau so sind wie beim
   Start. Hast du inzwischen weitergetippt, etwas anderes markiert oder das Feld verlassen (auch
-  wenn du danach zurückkommst), landet es in der **Zwischenablage**.
+  wenn du danach zurückkommst), landet es in der **Zwischenablage**. Ausnahme: Hinter einem
+  **Kürzel** darfst du einfach weitertippen, es wird trotzdem ersetzt.
 - Das ganze Feld bearbeitet eine Aktion nur, wenn die App seinen Text nachweislich vollständig
   herausgibt. Sonst startet sie nicht; markiere dann den Text, den das Skript bekommen soll.
 - Gibt ein Skript nichts aus, bleibt dein Text unverändert (nie versehentlich gelöscht). Auch ein
@@ -247,7 +248,8 @@ die Skripte in Termux (`nano`) oder mit jedem Editor über den Dateidialog (Spei
 - Höchstens 100.000 Zeichen gehen an Termux. Zurück kommen höchstens rund 100.000 Zeichen, und nur
   halb so viele, wenn das Skript auch etwas auf stderr ausgibt (`curl` zum Beispiel ohne `-s`). Von
   einer längeren Ausgabe fehlt der Anfang; sie ersetzt deshalb keinen Text, sondern landet in der
-  Zwischenablage.
+  Zwischenablage. Nur ins leere Feld und anstelle eines Kürzels wird sie trotzdem eingesetzt, mit
+  einer Meldung.
 
 **Wichtig:** Die Tastatur selbst hat keine Internet-Berechtigung, Termux schon. Ruft ein Skript
 einen Online-Dienst auf (z. B. eine KI-API), verlässt der Text das Handy. API-Schlüssel gehören

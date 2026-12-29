@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.TextView
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -98,6 +99,26 @@ class KeyboardViewTest {
 
     /** Tippt auf der Buchstabenseite, samt Leertaste und Punkt. */
     private fun type(s: String) = s.forEach { tap(if (it == ' ') "␣" else it.toString()) }
+
+    // ------------------------------------------------------------------ Löschtaste
+
+    /** An einem echten Textfeld: Emojis bestehen intern aus bis zu elf Zeichen. */
+    @Test
+    fun backspaceRemovesWholeEmoji() {
+        val field = EditText(context)
+        val info = EditorInfo().apply { packageName = "com.example.chat" }
+        val connection = field.onCreateInputConnection(info)!!
+        keyboard = newKeyboard().apply { connect(connection, info); onStartInput(info, false); open() }
+        idle(1000)
+        for (last in listOf("b", "ä", "\n", "😅", "👍🏽", "❤️", "✅", "🇩🇪", "👨‍👩‍👧")) {
+            field.setText("")
+            connection.commitText("a😀$last", 1)
+            tap("⌫")
+            assertEquals("Nach $last", "a😀", field.text.toString())
+        }
+        tap("⌫"); tap("⌫"); tap("⌫")
+        assertEquals("", field.text.toString())
+    }
 
     // ------------------------------------------------------------------ Umschalttaste
 
@@ -201,6 +222,19 @@ class KeyboardViewTest {
     private fun output(s: String) = TermuxResult(s, "", 0, TermuxResult.RESULT_OK, null, false)
 
     /** Ab Android 13 unterdrückt das System Toasts einer Tastatur. ▶ blieb deshalb ohne Termux einfach stumm. */
+    @Test
+    fun resultWhileTypingKeepsShift() {
+        val calls = withTermux()
+        SignatureStore(context).termuxTriggers = true
+        open()
+        "am ;;x".forEach { keyboard.onChar(it.toString()) }
+        type(" um")
+        tap("⇧")
+        calls.single()(output("Montag\n"))
+        type("b")
+        assertEquals("am Montag umB", editor.toString())
+    }
+
     @Test
     fun termuxKeySaysWhatIsMissing() {
         SignatureStore(context).termuxEnabled = true
