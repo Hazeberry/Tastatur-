@@ -40,6 +40,34 @@ data class TermuxTarget(
 )
 
 /**
+ * Ein Kürzel, dessen Ersatztext noch aussteht. Wer weitertippt, soll ihn trotzdem bekommen. Deshalb
+ * merkt sich die Tastatur, was seitdem hinter dem Kürzel ([target], samt Leerzeichen) getippt wurde.
+ */
+class OpenTrigger(var target: TermuxTarget) {
+    val typedOn = StringBuilder()
+
+    /** So muss es jetzt vor dem Cursor stehen, damit ersetzt werden darf. */
+    fun expected(): TermuxTarget = target.copy(original = target.original + typedOn)
+
+    fun deleted(count: Int) = typedOn.setLength((typedOn.length - count).coerceAtLeast(0))
+
+    /** [other] im selben Text wurde durch [text] ersetzt. Nachziehen, sonst fände sich dieses hier nicht mehr. */
+    fun otherReplaced(other: OpenTrigger, text: String) {
+        val mine = expected()
+        val its = other.expected()
+        if (mine.session != its.session || mine.before + mine.original != its.before + its.original) return
+        val start = other.target.before.length
+        val end = start + other.target.original.length
+        if (start < target.before.length) {
+            target = target.copy(before = target.before.replaceRange(start, end, text))
+        } else {
+            val offset = target.before.length + target.original.length
+            typedOn.replace(start - offset, end - offset, text)
+        }
+    }
+}
+
+/**
  * Regeln der Termux-Anbindung, ohne Android-Code (testbar auf dem Rechner).
  *
  * Konvention: Alles liegt in Termux unter `~/.tastatur/`. Die Tastatur greift nie selbst auf

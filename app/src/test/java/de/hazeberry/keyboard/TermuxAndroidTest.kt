@@ -289,14 +289,58 @@ class TermuxAndroidTest {
     }
 
     @Test
-    fun triggerKeepsTextWhenUserTypedOn() {
-        val editor = FakeEditor("")
+    fun shortcutIsReplacedWhenUserTypedOn() {
+        val editor = FakeEditor("Es ist  am Montag").apply { start = 7; end = 7 }
         val service = keyboard(editor)
         typeChars(service, ";;zeit ")
-        typeChars(service, "Uhr") // weitergetippt, bevor Termux antwortet
+        typeChars(service, "Uhr.") // weitergetippt, bevor Termux antwortet
+        service.backspace()
+        service.enter()
+        typeChars(service, "Los")
         fake.answer("14:05\n")
-        assertEquals(";;zeit Uhr", editor.toString())
+        assertEquals("Es ist 14:05 Uhr\nLos am Montag", editor.toString())
+        assertEquals("Der Cursor bleibt hinter dem Getippten", "Es ist 14:05 Uhr\nLos".length, editor.start)
+        assertNull(clipboardText())
+    }
+
+    /** Nur was die Tastatur selbst dahinter getippt hat, darf sie beim Ersetzen neu schreiben. */
+    @Test
+    fun shortcutStaysWhenOtherTextFollows() {
+        val editor = FakeEditor("")
+        val service = keyboard(editor)
+        typeChars(service, ";;zeit Uhr")
+        editor.text.append(" @Name"); editor.start = editor.text.length; editor.end = editor.start
+        fake.answer("14:05\n")
+        assertEquals(";;zeit Uhr @Name", editor.toString())
         assertEquals("14:05", clipboardText())
+    }
+
+    /** Das erste Ergebnis verschiebt den Text rund um das zweite Kürzel. Die Reihenfolge ist offen. */
+    @Test
+    fun twoShortcutsInARowAreBothReplaced() {
+        for (secondFirst in listOf(false, true)) {
+            val editor = FakeEditor("Am ")
+            typeChars(keyboard(editor), ";;datum um ;;zeit los")
+            if (secondFirst) fake.calls.reverse()
+            fake.answer(if (secondFirst) "14:05\n" else "25.12.2026\n")
+            typeChars(opened, "!")
+            fake.answer(if (secondFirst) "25.12.2026\n" else "14:05\n")
+            assertEquals("Am 25.12.2026 um 14:05 los!", editor.toString())
+        }
+        assertNull(clipboardText())
+    }
+
+    /** Das erste Ergebnis kommt, während das zweite Kürzel erst halb dasteht. */
+    @Test
+    fun shortcutTypedDuringReplacementStillRuns() {
+        val editor = FakeEditor("")
+        val service = keyboard(editor)
+        typeChars(service, ";;datum ;;ze")
+        fake.answer("25.12.2026\n")
+        typeChars(service, "it ")
+        assertEquals(listOf(TermuxLogic.TRIGGER_SCRIPT, "zeit"), fake.calls.single().args)
+        fake.answer("14:05\n")
+        assertEquals("25.12.2026 14:05 ", editor.toString())
     }
 
     /** Dasselbe Kürzel steht zweimal da, und der Cursor sitzt inzwischen hinter dem falschen. */

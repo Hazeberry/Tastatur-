@@ -4,6 +4,7 @@ import android.inputmethodservice.InputMethodService
 import android.os.Binder
 import android.os.IBinder
 import android.text.TextUtils
+import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedText
@@ -92,6 +93,12 @@ internal class FakeEditor(initial: String) {
             "getCursorCapsMode" -> TextUtils.getCapsMode(text, start, a[0] as Int)
             "getSelectedText" -> if (start == end) null else text.substring(start, end)
             "getExtractedText" -> if (!extractsText) null else extractedTextOverride ?: extract(text.substring(visibleFrom))
+            "sendKeyEvent" -> {
+                val e = a[0] as KeyEvent
+                if (e.action == KeyEvent.ACTION_DOWN && e.keyCode == KeyEvent.KEYCODE_ENTER) edit {
+                    text.replace(start, end, "\n"); start++; end = start
+                } else true
+            }
             "beginBatchEdit" -> { batchDepth++; true }
             "endBatchEdit" -> {
                 if (--batchDepth == 0) { deferred.forEach { it() }; deferred.clear() }

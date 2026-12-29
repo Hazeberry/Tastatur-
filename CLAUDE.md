@@ -102,6 +102,9 @@ dort Fassungen, Prüfsummen und Cache-Schlüssel mitziehen.
     nichts.
   - `setSelection` meldet auf dem Gerät immer Erfolg. Deshalb die Markierung zurücklesen, und zwar
     außerhalb von `beginBatchEdit` (Compose wendet Änderungen darin erst am Ende an).
+- Hinter einem Kürzel darf weitergetippt werden: `OpenTrigger` führt mit, was seit dem Start über
+  `type()`, `backspace()` und `enter()` dazukam. Ersetzt wird nur, wenn genau das dahinter steht.
+  Mehrere offene Kürzel zieht `otherReplaced` nach.
 - Kürzel lösen nur aus, wenn sie in `typedBuffer` stehen (nur was über `type()` lief). Leere Ausgabe
   ersetzt nie Text, auch kein Kürzel. Passwortfelder sind gesperrt. Die Funktion ist standardmäßig
   aus (`SignatureStore.termuxEnabled`).
