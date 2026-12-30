@@ -27,6 +27,14 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
+        <!-- WebView (für FORGE) soll weder Adressen prüfen lassen noch Nutzungsdaten sammeln -->
+        <meta-data
+            android:name="android.webkit.WebView.EnableSafeBrowsing"
+            android:value="false" />
+        <meta-data
+            android:name="android.webkit.WebView.MetricsOptOut"
+            android:value="true" />
+
         <!-- Einstellungen und Einrichtung -->
         <activity
             android:name=".SettingsActivity"
@@ -46,6 +54,47 @@
             android:taskAffinity=""
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:theme="@style/PickerTheme" />
+
+        <!--
+            FORGE, der Arbeitsraum für Code. Eigener Prozess: Hängt dort ein Skript, läuft die Tastatur
+            weiter.
+        -->
+        <activity
+            android:name=".ForgeActivity"
+            android:process=":forge"
+            android:exported="true"
+            android:icon="@mipmap/ic_forge"
+            android:label="@string/forge_name"
+            android:launchMode="singleTask"
+            android:taskAffinity="de.hazeberry.keyboard.forge"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+            android:theme="@style/ForgeTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- "In FORGE öffnen" im Textmenü anderer Apps: reicht den Text weiter, selbst unsichtbar -->
+        <activity
+            android:name=".ForgeTextActivity"
+            android:process=":forge"
+            android:exported="true"
+            android:icon="@mipmap/ic_forge"
+            android:label="@string/forge_open"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <!-- Text aus FORGE für den Chat. Läuft im Prozess der Tastatur. -->
+        <receiver
+            android:name=".ForgeReceiver"
+            android:exported="false" />
 
         <!-- Anhänge: nur lesbar für Apps, denen die Tastatur es ausdrücklich erlaubt -->
         <provider

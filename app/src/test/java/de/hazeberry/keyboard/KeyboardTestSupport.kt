@@ -95,9 +95,13 @@ internal class FakeEditor(initial: String) {
             "getExtractedText" -> if (!extractsText) null else extractedTextOverride ?: extract(text.substring(visibleFrom))
             "sendKeyEvent" -> {
                 val e = a[0] as KeyEvent
-                if (e.action == KeyEvent.ACTION_DOWN && e.keyCode == KeyEvent.KEYCODE_ENTER) edit {
-                    text.replace(start, end, "\n"); start++; end = start
-                } else true
+                if (e.action == KeyEvent.ACTION_DOWN) when (e.keyCode) {
+                    KeyEvent.KEYCODE_ENTER -> edit { text.replace(start, end, "\n"); start++; end = start }
+                    KeyEvent.KEYCODE_FORWARD_DEL -> edit { text.delete(end, minOf(text.length, end + 1)) }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> edit { start = maxOf(0, start - 1); end = start }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> edit { end = minOf(text.length, end + 1); start = end }
+                }
+                true
             }
             "beginBatchEdit" -> { batchDepth++; true }
             "endBatchEdit" -> {

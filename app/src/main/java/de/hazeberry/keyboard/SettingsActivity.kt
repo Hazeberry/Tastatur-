@@ -49,6 +49,7 @@ class SettingsActivity : Activity() {
     private lateinit var filePreviewSwitch: Switch
     private lateinit var queriesField: EditText
     private lateinit var lastQueryButton: Button
+    private lateinit var forgeKeySwitch: Switch
     private lateinit var termuxSwitch: Switch
     private lateinit var termuxTriggerSwitch: Switch
     private lateinit var termuxActionField: EditText
@@ -86,6 +87,7 @@ class SettingsActivity : Activity() {
             minLines = 8
             setHorizontallyScrolling(false)
         }
+        forgeKeySwitch = Switch(this).apply { text = "Taste </> in der Leiste" }
         termuxSwitch = Switch(this).apply { text = "Termux-Anbindung (Taste ▶)" }
         termuxTriggerSwitch = Switch(this).apply { text = "Kürzel wie ;;datum (nach der Leertaste)" }
         termuxActionField = input("Standard-Aktion beim Tippen auf ▶ (z. B. standard)")
@@ -178,6 +180,22 @@ class SettingsActivity : Activity() {
         page.addView(button("Vorlagen zurücksetzen") {
             replaceText(queriesField, FileCompose.DEFAULT_TEMPLATES, "Deine Abfragen durch die mitgelieferten ersetzen?")
         })
+
+        page.addView(heading("FORGE (Taste </>)"))
+        page.addView(
+            note(
+                "Ein Arbeitsraum für Code: HTML, CSS und JavaScript ansehen, ändern und ausführen, ohne " +
+                    "Internet. Hast du im Chat Code kopiert, bietet FORGE beim Öffnen an, ihn zu laden. Aus " +
+                    "einer ganzen KI-Antwort nimmt es nur den Code.\n\n" +
+                    "„In den Chat“ setzt Code oder Ausgabe ins Eingabefeld ein. Beim Tippen in FORGE steht " +
+                    "über den Buchstaben eine Reihe mit Code-Zeichen, und die Signatur bleibt draußen.\n\n" +
+                    "FORGE hat auch ein eigenes Symbol bei deinen Apps. In manchen Apps steht nach dem " +
+                    "Markieren „In FORGE öffnen“ im Menü. Was in FORGE liegt, geht beim Deinstallieren " +
+                    "verloren: Wichtiges bitte mit „Export“ sichern."
+            )
+        )
+        page.addView(forgeKeySwitch)
+        page.addView(button("FORGE öffnen") { startActivity(Intent(this, ForgeActivity::class.java)) })
 
         page.addView(heading("Termux"))
         page.addView(
@@ -336,6 +354,7 @@ class SettingsActivity : Activity() {
         fileHeaderSwitch.isChecked = store.fileHeader
         filePreviewSwitch.isChecked = store.filePreview
         queriesField.setText(store.queryTemplatesText)
+        forgeKeySwitch.isChecked = store.forgeKey
         termuxSwitch.isChecked = store.termuxEnabled
         termuxTriggerSwitch.isChecked = store.termuxTriggers
         termuxActionField.setText(store.termuxAction)
@@ -356,6 +375,7 @@ class SettingsActivity : Activity() {
         store.fileHeader = fileHeaderSwitch.isChecked
         store.filePreview = filePreviewSwitch.isChecked
         store.queryTemplatesText = queriesField.text.toString().trim()
+        store.forgeKey = forgeKeySwitch.isChecked
         store.termuxEnabled = termuxSwitch.isChecked
         store.termuxTriggers = termuxTriggerSwitch.isChecked
         store.termuxAction = termuxActionField.text.toString().trim().ifEmpty { "standard" }
@@ -398,17 +418,11 @@ class SettingsActivity : Activity() {
     private fun isEnabledInSystem(): Boolean =
         inputMethodManager().enabledInputMethodList.any { it.packageName == packageName }
 
-    private fun isSelected(): Boolean {
-        val id = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-            ?: return false
-        return id.startsWith("$packageName/")
-    }
-
     private fun refreshStatus() {
         showLastQuery()
         systemStatus.text = when {
             !isEnabledInSystem() -> "Die Tastatur ist noch nicht aktiviert."
-            !isSelected() -> "Aktiviert, aber nicht ausgewählt. Wähle sie beim Tippen über das Tastatursymbol."
+            !KeyboardService.isSelected(this) -> "Aktiviert, aber nicht ausgewählt. Wähle sie beim Tippen über das Tastatursymbol."
             else -> "Die Tastatur ist aktiviert und ausgewählt."
         }
         termuxStatus.text = when {

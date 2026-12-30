@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Hazeberry Keyboard</string>
+    <string name="forge_name">FORGE</string>
+    <string name="forge_open">In FORGE öffnen</string>
 </resources>
