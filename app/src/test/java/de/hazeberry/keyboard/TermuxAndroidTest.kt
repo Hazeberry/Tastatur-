@@ -2,9 +2,12 @@ package de.hazeberry.keyboard
 
 import android.app.PendingIntent
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageInfo
+import android.os.Binder
 import android.os.Bundle
 import android.os.Looper
 import android.text.InputType
@@ -677,14 +680,31 @@ class TermuxAndroidTest {
 
     // ------------------------------------------------------------------ Echter Client: Intent und Rückgabe
 
-    @Test
-    fun clientBuildsTermuxIntentAndReceivesResult() {
+    private val service = ComponentName(TermuxLogic.PACKAGE, TermuxClient.SERVICE)
+
+    private fun installTermux() {
         shadowOf(context.packageManager).installPackage(PackageInfo().apply { packageName = TermuxLogic.PACKAGE })
         shadowOf(context).grantPermissions(TermuxClient.PERMISSION)
+        shadowOf(context).setComponentNameAndServiceForBindService(service, Binder())
+    }
+
+    /** Der Befehl, den die Tastatur schon an Termux geschickt hat. Die Verbindung davor hat keine Aktion. */
+    private fun sentCommand(): Intent? =
+        generateSequence { shadowOf(context).nextStartedService }.firstOrNull { it.action != null }
+
+    /** Lässt die Verbindung zustande kommen, erst danach schickt die Tastatur den Befehl. */
+    private fun nextCommand(): Intent {
+        shadowOf(Looper.getMainLooper()).idle()
+        return sentCommand()!!
+    }
+
+    @Test
+    fun clientBuildsTermuxIntentAndReceivesResult() {
+        installTermux()
         var result: TermuxResult? = null
         TermuxClient(context).run("Test", listOf("-c", "echo ok"), "eingabe") { result = it }
 
-        val intent = shadowOf(context).nextStartedService!!
+        val intent = nextCommand()
         assertEquals(TermuxClient.ACTION_RUN_COMMAND, intent.action)
         assertEquals(TermuxLogic.PACKAGE, intent.component!!.packageName)
         assertEquals(TermuxClient.SERVICE, intent.component!!.className)
@@ -715,12 +735,11 @@ class TermuxAndroidTest {
     /** Termux nennt die ursprüngliche Länge der Ausgabe als Text; ist sie größer, wurde gekürzt. */
     @Test
     fun clientNoticesTruncatedOutput() {
-        shadowOf(context.packageManager).installPackage(PackageInfo().apply { packageName = TermuxLogic.PACKAGE })
-        shadowOf(context).grantPermissions(TermuxClient.PERMISSION)
+        installTermux()
         var result: TermuxResult? = null
         TermuxClient(context).run("Test", listOf("-c", "seq 99999"), null) { result = it }
         @Suppress("DEPRECATION")
-        val pending = shadowOf(context).nextStartedService!!
+        val pending = nextCommand()
             .getParcelableExtra<PendingIntent>(TermuxClient.EXTRA_PENDING_INTENT)!!
         TermuxResultReceiver().onReceive(context, Intent(shadowOf(pending).savedIntent).putExtra("result", Bundle().apply {
             putString("stdout", "99999\n")
@@ -755,13 +774,82 @@ class TermuxAndroidTest {
         assertEquals("Termux ist nicht installiert.", results.single().errmsg)
         assertEquals("Die Zeitüberschreitung muss mit der Antwort entfallen", Duration.ZERO, looper.nextScheduledTaskTime)
 
-        shadowOf(context.packageManager).installPackage(PackageInfo().apply { packageName = TermuxLogic.PACKAGE })
-        shadowOf(context).grantPermissions(TermuxClient.PERMISSION)
+        installTermux()
         results.clear()
         TermuxClient(context).run("ohne Antwort", listOf("-c", "sleep 999"), null) { results.add(it) }
         looper.idleFor(Duration.ofMillis(TermuxLogic.TIMEOUT_MS - 1))
         assertTrue(results.isEmpty())
         looper.idleFor(Duration.ofMillis(1))
         assertEquals("Termux hat nicht rechtzeitig geantwortet.", results.single().errmsg)
+    }
+
+    // ------------------------------------------------------------------ Termux ist geschlossen
+
+    private val bound get() = shadowOf(context).boundServiceConnections
+
+    /**
+     * Hat Android Termux im Hintergrund eingeschränkt, verwirft es den Start einer geschlossenen App. Solange
+     * die Tastatur verbunden ist, gilt Termux als benutzt. Deshalb erst verbinden und bis zum Ergebnis halten.
+     */
+    @Test
+    fun clientHoldsTermuxUntilTheResultIsThere() {
+        installTermux()
+        val results = ArrayList<TermuxResult>()
+        TermuxClient(context).run("Test", listOf("-c", "true"), null) { results.add(it) }
+        assertEquals(1, bound.size)
+        assertNull("Noch nicht verbunden", sentCommand())
+
+        val command = nextCommand()
+        assertEquals("Verbunden, bis die Antwort da ist", 1, bound.size)
+        @Suppress("DEPRECATION")
+        val answer = command.getParcelableExtra<PendingIntent>(TermuxClient.EXTRA_PENDING_INTENT)!!
+        TermuxResultReceiver().onReceive(context, Intent(shadowOf(answer).savedIntent).putExtra("result", Bundle()))
+        assertEquals(1, results.size)
+        assertEquals("Danach darf Android Termux wieder schlafen legen", 0, bound.size)
+    }
+
+    @Test
+    fun clientNoticesThatTermuxDied() {
+        installTermux()
+        val results = ArrayList<TermuxResult>()
+        TermuxClient(context).run("Test", listOf("-c", "sleep 999"), null) { results.add(it) }
+        nextCommand()
+        val connection = bound.single()
+        connection.onServiceDisconnected(service)
+        connection.onServiceConnected(service, Binder()) // Android verbindet von selbst noch einmal.
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Termux wurde beendet, bevor das Ergebnis da war.", results.single().errmsg)
+        assertNull("Der Befehl darf nicht ein zweites Mal laufen", sentCommand())
+        assertEquals(0, bound.size)
+    }
+
+    /** Früher hieß es in beiden Fällen "nicht installiert oder zu alt". */
+    @Test
+    fun clientTellsABlockedStartFromAnOldTermux() {
+        installTermux()
+        val refusing = object : ContextWrapper(context) {
+            override fun getApplicationContext() = this
+            override fun startForegroundService(service: Intent): ComponentName? = null
+        }
+        fun message(): String {
+            val results = ArrayList<TermuxResult>()
+            TermuxClient(refusing).run("Test", listOf("-c", "true"), null) { results.add(it) }
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(0, bound.size)
+            return results.single().errmsg!!
+        }
+        assertTrue(message().contains("Termux ist zu alt"))
+
+        shadowOf(context.packageManager).addServiceIfNotPresent(service)
+        assertTrue(message().contains("Akku"))
+    }
+
+    /** Lässt sich Termux nicht verbinden, versucht es die Tastatur wie früher auf direktem Weg. */
+    @Test
+    fun clientStartsTermuxEvenWithoutAConnection() {
+        installTermux()
+        shadowOf(context).declareComponentUnbindable(service)
+        TermuxClient(context).run("Test", listOf("-c", "true"), null) {}
+        assertEquals(TermuxClient.ACTION_RUN_COMMAND, nextCommand().action)
     }
 }

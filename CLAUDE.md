@@ -122,6 +122,10 @@ dort Fassungen, Prüfsummen und Cache-Schlüssel mitziehen.
   `TermuxResultReceiver` zurück (Bundle `result`: stdout, stderr, exitCode, err == -1 heißt kein
   interner Fehler). Callbacks laufen auf dem Main-Thread, genau einmal (auch bei Timeout).
   Von mehr als 102.400 Zeichen (mit stderr: 51.200) schickt Termux nur das Ende: `stdoutTruncated`.
+- `TermuxClient` **verbindet** sich erst mit dem Dienst (`bindService`) und startet ihn dann. Steht der Akku
+  von Termux auf "Eingeschränkt", verwirft Android den Start sonst stillschweigend, sobald Termux geschlossen
+  ist (`startForegroundService` gibt nur `null` zurück). Solange die Tastatur verbunden ist, gilt Termux als
+  benutzt. Getrennt wird erst mit dem Ergebnis.
 - `TermuxLogic` ist Android-frei: Konvention `~/.tastatur/aktionen/<name>` (stdin -> stdout) und
   `~/.tastatur/kuerzel <kürzel>`, Namensprüfung, Kürzel-Erkennung, Fehlertexte und das
   Einrichtungsskript (`SETUP_SCRIPT`, ein Kotlin-Rohstring: `$` als `${'$'}` schreiben).

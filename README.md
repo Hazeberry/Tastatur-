@@ -274,6 +274,9 @@ Schnittstelle (`RUN_COMMAND`), ein Skript zu starten, und setzt die Ausgabe ein.
 - **Kürzel:** `;;name` tippen, dann Leertaste. Das Kürzel wird durch die Ausgabe von
   `~/.tastatur/kuerzel name` ersetzt. Beispiele: `;;datum`, `;;zeit`, `;;iso`, `;;=23*7`.
 - Während Termux arbeitet, zeigt die Statuszeile "⏳ Termux: …". Fehler kommen als Meldung.
+- **Termux muss nicht offen sein.** Hast du es geschlossen, startet die Tastatur es unsichtbar im
+  Hintergrund; das erste Ergebnis dauert dann etwas länger. Meldet sie, dass Android das nicht zulässt,
+  stelle in den App-Infos von Termux den Akku auf **Nicht eingeschränkt**.
 
 **Skript-Konvention**
 

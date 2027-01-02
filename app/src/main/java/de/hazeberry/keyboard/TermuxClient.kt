@@ -2,11 +2,14 @@ package de.hazeberry.keyboard
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -28,11 +31,13 @@ interface TermuxRunner {
 class TermuxClient(context: Context) : TermuxRunner {
 
     private val app = context.applicationContext
+    private val service = Intent().setClassName(TermuxLogic.PACKAGE, SERVICE)
 
     override fun run(label: String, args: List<String>, stdin: String?, callback: (TermuxResult) -> Unit) {
         val id = nextId.incrementAndGet()
         val timeout = Runnable { deliver(id, TermuxResult.failure("Termux hat nicht rechtzeitig geantwortet.")) }
-        pending[id] = Call(callback, timeout)
+        val call = Call(callback, timeout)
+        pending[id] = call
         main.postDelayed(timeout, TermuxLogic.TIMEOUT_MS)
 
         if (!isInstalled(app)) return fail(id, "Termux ist nicht installiert.")
@@ -57,23 +62,48 @@ class TermuxClient(context: Context) : TermuxRunner {
             .putExtra(EXTRA_PENDING_INTENT, result)
         if (stdin != null) intent.putExtra(EXTRA_STDIN, stdin)
 
-        try {
-            // Termux' RunCommandService startet sich selbst als Vordergrunddienst.
-            val started = app.startForegroundService(intent)
-            if (started == null) fail(id, "Termux ist nicht installiert oder zu alt (nötig: 0.109 oder neuer).")
-        } catch (e: SecurityException) {
-            fail(id, NO_PERMISSION)
-        } catch (e: Exception) {
-            fail(id, "Termux konnte nicht gestartet werden (${e.message ?: e.javaClass.simpleName}).")
+        // Erst verbinden, dann starten. Steht der Akku von Termux auf "Eingeschränkt", verwirft Android den
+        // Start, sobald Termux geschlossen ist. Verbinden darf sich die Tastatur trotzdem, und solange sie
+        // verbunden ist, gilt Termux als benutzt: Es darf starten und läuft, bis das Ergebnis da ist.
+        val connection = object : ServiceConnection {
+            private var started = false
+
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                if (!started) start(id, intent) // Stürzt Termux ab, verbindet Android von selbst noch einmal.
+                started = true
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) =
+                fail(id, "Termux wurde beendet, bevor das Ergebnis da war.")
         }
+        call.disconnect = { app.unbindService(connection) }
+        attempt(id) {
+            if (!app.bindService(service, connection, Context.BIND_AUTO_CREATE)) start(id, intent)
+        }
+    }
+
+    private fun start(id: Int, intent: Intent) = attempt(id) {
+        if (app.startForegroundService(intent) == null) {
+            fail(id, if (app.packageManager.resolveService(service, 0) == null) TOO_OLD else BLOCKED)
+        }
+    }
+
+    private fun attempt(id: Int, step: () -> Unit) = try {
+        step()
+    } catch (e: SecurityException) {
+        fail(id, NO_PERMISSION)
+    } catch (e: Exception) {
+        fail(id, "Termux konnte nicht gestartet werden (${e.message ?: e.javaClass.simpleName}).")
     }
 
     private fun fail(id: Int, message: String) {
         main.post { deliver(id, TermuxResult.failure(message)) }
     }
 
-    /** Ein offener Aufruf: wohin mit dem Ergebnis, und die Zeitüberschreitung, die danach entfällt. */
-    private class Call(val callback: (TermuxResult) -> Unit, val timeout: Runnable)
+    /** Ein offener Aufruf: wohin mit dem Ergebnis, und was danach zu beenden ist. */
+    private class Call(val callback: (TermuxResult) -> Unit, val timeout: Runnable) {
+        var disconnect: () -> Unit = {}
+    }
 
     companion object {
         const val PERMISSION = "com.termux.permission.RUN_COMMAND"
@@ -90,6 +120,10 @@ class TermuxClient(context: Context) : TermuxRunner {
 
         private const val NO_PERMISSION =
             "Die Tastatur darf Termux noch nicht steuern. Bitte in ihren Einstellungen die Berechtigung erteilen."
+        private const val TOO_OLD = "Termux ist zu alt (nötig: 0.109 oder neuer)."
+        private const val BLOCKED =
+            "Android lässt Termux nicht im Hintergrund laufen. Bitte in den App-Infos von Termux den Akku auf " +
+                "\"Nicht eingeschränkt\" stellen."
 
         private val main = Handler(Looper.getMainLooper())
         private val nextId = AtomicInteger((System.currentTimeMillis() and 0xFFFF).toInt())
@@ -99,6 +133,7 @@ class TermuxClient(context: Context) : TermuxRunner {
         fun deliver(id: Int, result: TermuxResult) {
             val call = pending.remove(id) ?: return
             main.removeCallbacks(call.timeout)
+            call.disconnect()
             call.callback(result)
         }
 
