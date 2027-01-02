@@ -3,4 +3,12 @@
 
     <!-- Durchsichtig, damit beim Öffnen des Dateidialogs nichts aufblitzt -->
     <style name="PickerTheme" parent="@android:style/Theme.Translucent.NoTitleBar" />
+
+    <!-- FORGE ist dunkel, also auch alles darum herum und seine Dialoge -->
+    <style name="ForgeTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/forge_background</item>
+        <item name="android:statusBarColor">@color/forge_background</item>
+        <item name="android:navigationBarColor">@color/forge_background</item>
+        <item name="android:colorAccent">@color/forge_accent</item>
+    </style>
 </resources>

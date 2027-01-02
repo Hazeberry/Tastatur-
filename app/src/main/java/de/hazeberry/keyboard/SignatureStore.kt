@@ -81,6 +81,13 @@ class SignatureStore(context: Context) {
             prefs.edit().putString(K_LAST_QUERY, value).apply()
         }
 
+    /** Taste </> in der Leiste, die FORGE öffnet. */
+    var forgeKey: Boolean
+        get() = prefs.getBoolean(K_FORGE_KEY, true)
+        set(value) {
+            prefs.edit().putBoolean(K_FORGE_KEY, value).apply()
+        }
+
     /** Termux-Anbindung (Taste ▶ und Kürzel). Aus, bis der Nutzer sie einschaltet. */
     var termuxEnabled: Boolean
         get() = prefs.getBoolean(K_TERMUX, false)
@@ -173,6 +180,7 @@ class SignatureStore(context: Context) {
         const val K_FILE_PREVIEW = "file_preview"
         const val K_QUERIES = "query_templates"
         const val K_LAST_QUERY = "last_query"
+        const val K_FORGE_KEY = "forge_key"
         const val K_TERMUX = "termux_enabled"
         const val K_TERMUX_ACTION = "termux_action"
         const val K_TERMUX_TRIGGERS = "termux_triggers"

@@ -5,8 +5,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Projekt
 
 Android-Tastatur (Kotlin, ein Modul `app`, Paket `de.hazeberry.keyboard`) für lange KI-Chats:
-setzt automatisch eine "Signatur" (Ziel/Regeln/Stand) vor Nachrichten und kann über die Taste 📁
-den Text von Dateien einfügen oder Dateien anhängen. Alles läuft offline auf dem Gerät.
+setzt automatisch eine "Signatur" (Ziel/Regeln/Stand) vor Nachrichten, kann über die Taste 📁
+den Text von Dateien einfügen oder Dateien anhängen und öffnet über `</>` FORGE, einen Arbeitsraum für
+Code. Alles läuft offline auf dem Gerät.
 README, Code-Kommentare und alle Texte für Nutzer sind **deutsch**.
 
 ## Befehle
@@ -84,6 +85,31 @@ dort Fassungen, Prüfsummen und Cache-Schlüssel mitziehen.
 6. Anhänge liegen als Kopie im Cache und werden über `AttachmentProvider` bereitgestellt
    (nicht exportiert, `grantUriPermissions`, Pfadprüfung, Aufräumen nach 24 h).
 
+### FORGE (Taste `</>`)
+- `assets/forge/forge.html` ist eine **unveränderte** Kopie von <https://hazeberry.github.io/FORGE-Sandbox/>
+  (Fassung: siehe „Hilfe“ in FORGE). Alles, was nur die App braucht, steht in `app.js` und `app.css`;
+  `ForgePage.build` setzt beides hinter die Inhaltsrichtlinie und vor alles andere. Neue Fassung: Datei
+  austauschen und `ForgePageTest` laufen lassen, er bemerkt umbenannte Bedienelemente.
+- `ForgeActivity` und `ForgeTextActivity` laufen im Prozess **`:forge`**, damit hängender Code die Tastatur
+  nicht mitnimmt. Dort gibt es also eine eigene, leere `FileBridge`. "In den Chat" schickt den Text
+  deshalb an `ForgeReceiver` (Prozess der Tastatur) und wechselt erst nach dessen Antwort zurück; ab da
+  läuft alles über `insertPendingFile` wie bei 📁.
+- `ForgeTextActivity` ("In FORGE öffnen" im Textmenü) ist nötig, weil Android `singleTask` übergeht, wenn
+  eine App mit `startActivityForResult` startet: FORGE läge sonst im Stapel des Chats, und "In den Chat"
+  schöbe den Chat selbst nach hinten.
+- Die Seite meldet sich über `location.href = 'forge:app'`, die App holt die Nachrichten mit
+  `forgeApp.take()`. Bewusst kein `addJavascriptInterface`: Das könnte auch der Code in der Vorschau rufen.
+- WebView schreibt `localStorage` verzögert. Beim Verlassen holt die App deshalb eine Kopie
+  (`forgeApp.save()` -> `files/forge.json`) und gibt sie beim Start als `forgeStand` zurück.
+- Endlosschleifen im Modus "HTML + JavaScript" blockieren die ganze Seite. Ab Android 10 bietet
+  `HangClient` das Beenden an; `onRenderProcessGone` baut danach einen neuen WebView auf.
+- In der Tastatur gilt `inForge()`, wenn das Feld `privateImeOptions = ForgeActivity.FIELD` hat: Code-Reihe
+  statt Statuszeile, keine Signatur, kein Zählen, nichts aus der `FileBridge` (`isMessageField`). FORGE
+  schließt Klammern nicht selbst, daher die Paar-Tasten. ⌫ im leeren Paar schickt zusätzlich eine
+  Entf-Taste, denn aus `deleteSurroundingText(1, 1)` macht CodeMirror im WebView eine einzelne ⌫.
+- `ForgeCode` ist Android-frei: Codeblöcke aus einer KI-Antwort holen, Modus wählen, getrennt gelieferte
+  Dateien zusammensetzen und umgekehrt den Text für den Chat bauen.
+
 ### Termux-Anbindung (Taste ▶, Kürzel `;;name`)
 - `TermuxClient` startet `com.termux.app.RunCommandService` (Intent `com.termux.RUN_COMMAND`,
   immer `bash` mit Argumenten, stdin per `RUN_COMMAND_STDIN`, Hintergrundmodus) und bekommt das
@@ -156,13 +182,19 @@ dort Fassungen, Prüfsummen und Cache-Schlüssel mitziehen.
 - `KeyboardTestSupport`: `connect()` setzt das Eingabefeld per Reflection, `open()` blendet die Tastatur
   über den echten Android-Ablauf ein (mit Fenster und Größe), `message()` liest ihre Meldung.
   `KeyboardViewTest` tippt darauf mit echten Berührungen, auch mit mehreren Fingern.
+- Wer misst, ob Text passt, braucht `@GraphicsMode(NATIVE)`. Sonst ist bei Robolectric jedes Zeichen einen
+  Pixel breit, und der Test wird nie rot.
 - `SettingsActivityTest` (Robolectric): Abfragen bearbeiten, Rückfragen, was gespeichert wird.
+- FORGE: `ForgeCodeTest` (JVM). `ForgePageTest` führt die echte Seite samt `app.js` in Chrome ohne Fenster
+  aus (wird ohne Chrome übersprungen, die CI hat eins). `ForgeActivityTest` (Robolectric) prüft das Fenster
+  darum, die Seite spielt dort `FakeForge`. Prozesse und App-Stapel kennt Robolectric nicht.
 - Termux: `TermuxLogicTest` führt das echte `SETUP_SCRIPT` mit bash in einem Temp-Home aus und
   ruft die Beispielaktionen und Kürzel auf (wird ohne bash übersprungen). `TermuxAndroidTest`
   ersetzt Termux über `KeyboardService.testTermux` und simuliert das Eingabefeld mit `FakeEditor`
   (Text, Cursor, Markierung; in `KeyboardTestSupport`). Schwierige Apps lassen sich dort einstellen:
   abgelehnte Markierung, unvollständiger Auszug, aufgeschobene Änderungen wie bei Compose.
 - Nicht automatisch testbar: Tesseract zur Laufzeit (native Bibliothek), echtes Verhalten
-  fremder Apps bei `commitContent`/Teilen und das Zusammenspiel mit einem echten Termux.
+  fremder Apps bei `commitContent`/Teilen, das Zusammenspiel mit einem echten Termux und FORGE im
+  echten WebView (Tippen, Hänger, Wechsel zwischen Chat und FORGE).
 - Achtung in Kotlin-Testquellen: `\uXXXX` wird auch in Rohstrings (`"""..."""`) als Unicode-Escape
   übersetzt. Für RTF-Steuerwörter wie `\u8364` einen Platzhalter ersetzen (siehe `MoreFormatsTest.rtf`).

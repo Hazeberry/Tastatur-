@@ -21,6 +21,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.time.Duration
@@ -42,6 +44,25 @@ class KeyboardViewTest {
         val info = EditorInfo().apply { packageName = "com.example.chat"; inputType = type }
         keyboard = newKeyboard().apply { connect(editor.connection, info); onStartInput(info, false); open() }
         idle(1000) // Die Uhr startet hier fast bei 0, das erste Antippen von ⇧ wäre sonst ein doppeltes.
+    }
+
+    /** Wechselt bei offener Tastatur in ein anderes Feld. */
+    private fun switchTo(field: EditorInfo, text: String = "") {
+        editor.clear()
+        editor.connection.commitText(text, 1)
+        keyboard.connect(editor.connection, field)
+        keyboard.onStartInput(field, false)
+        keyboard.onStartInputView(field, false)
+        idle()
+    }
+
+    private val chat get() = EditorInfo().apply { packageName = "com.example.chat"; inputType = InputType.TYPE_CLASS_TEXT }
+
+    /** So meldet sich der Editor von FORGE, siehe ForgeActivity.EditorView. */
+    private val forge get() = EditorInfo().apply {
+        packageName = context.packageName
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        privateImeOptions = ForgeActivity.FIELD
     }
 
     private fun idle(millis: Long = 0) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis))
@@ -118,6 +139,137 @@ class KeyboardViewTest {
         }
         tap("⌫"); tap("⌫"); tap("⌫")
         assertEquals("", field.text.toString())
+    }
+
+    // ------------------------------------------------------------------ FORGE
+
+    /** Tippt man Code, zählen andere Tasten, und eine Signatur hätte dort nichts zu suchen. */
+    @Test
+    fun forgeGetsCodeKeysAndNoSignature() {
+        FileBridge.clear()
+        val store = SignatureStore(context)
+        store.signature = "ZIEL"
+        store.pending = true
+        open()
+        assertTrue(texts().any { it.text == "</>" })
+        switchTo(forge)
+        assertEquals("< > = \"\" () {} : ; - ← →", texts().take(11).joinToString(" ") { it.text })
+        assertTrue("Die übrige Leiste macht Platz", texts().none { it.text in listOf("📁", "Sig", "</>") })
+
+        FileBridge.put("Text für den Chat", "com.example.chat")
+        FileBridge.put("Für ein Feld der App", context.packageName)
+        keyboard.insertPendingFile(forge)
+        tap("<"); type("p"); tap(">"); tap("←"); tap("←"); tap("="); tap("→")
+        type("x")
+        tap("→"); tap("{}"); type("y")
+        assertEquals("<=px>{y}", editor.toString())
+
+        // Leert man den Editor, war das keine Nachricht.
+        val before = store.messagesUntilDue()
+        editor.clear()
+        keyboard.onUpdateSelection(5, 5, 0, 0, -1, -1)
+        assertEquals(before, store.messagesUntilDue())
+
+        FileBridge.put("Code aus FORGE", "com.example.chat")
+        switchTo(chat)
+        assertEquals("Zurück im Chat gilt wieder alles", "ZIEL\n\nCode aus FORGE", editor.toString())
+        assertTrue(texts().any { it.text == "📁" } && texts().none { it.text == "←" })
+    }
+
+    /** ``` gilt nur am Zeilenanfang als Codeblock. */
+    @Test
+    fun codeBlockStartsOnItsOwnLine() {
+        FileBridge.clear()
+        open()
+        fun arrives(text: String, field: String): String {
+            FileBridge.put(text, "com.example.chat")
+            switchTo(chat, field)
+            return editor.toString()
+        }
+        val block = "```js\nf();\n```\n"
+        assertEquals("Was ist falsch?\n$block", arrives(block, "Was ist falsch?"))
+        assertEquals("Was ist falsch?\n$block", arrives(block, "Was ist falsch?\n"))
+        assertEquals(block, arrives(block, ""))
+        assertEquals("Ein Wort bleibt in der Zeile", "Name: Ada", arrives("Ada", "Name: "))
+    }
+
+    /** Das Testfeld in den Einstellungen gehört zur selben App, ist aber keins für Code. */
+    @Test
+    fun otherFieldsOfTheAppStayNormal() {
+        open()
+        switchTo(chat.apply { packageName = context.packageName })
+        assertTrue(texts().any { it.text == "📁" })
+    }
+
+    /** Ein Fehltipp auf "()" ist mit einem Tipp wieder weg. Woanders löscht ⌫ immer nur ein Zeichen. */
+    @Test
+    fun backspaceRemovesAnEmptyPairInCode() {
+        open()
+        switchTo(forge, "f")
+        for (pair in listOf("()", "\"\"", "{}")) {
+            tap(pair); tap("⌫")
+            assertEquals("f", editor.toString())
+        }
+        tap("()"); type("x"); tap("⌫")
+        assertEquals("Erst der Inhalt", "f()", editor.toString())
+        tap("→"); tap("⌫")
+        assertEquals("Hinter dem Paar nur die Klammer", "f(", editor.toString())
+
+        switchTo(chat, "()")
+        editor.start = 1; editor.end = 1
+        tap("⌫")
+        assertEquals(")", editor.toString())
+    }
+
+    @Test
+    fun heldArrowKeepsMoving() {
+        open()
+        switchTo(forge, "abcdefghij")
+        press("←"); idle(380 + 45 * 3); release("←")
+        assertEquals(5, editor.start)
+        idle(500)
+        assertEquals(5, editor.start)
+    }
+
+    @Test
+    fun forgeKeyOpensForgeForThisChat() {
+        open()
+        tap("</>")
+        val intent = shadowOf(context).nextStartedActivity
+        assertEquals(ForgeActivity::class.java.name, intent.component!!.className)
+        assertEquals("com.example.chat", intent.getStringExtra(ForgeActivity.EXTRA_PACKAGE))
+
+        SignatureStore(context).forgeKey = false
+        switchTo(chat)
+        assertTrue("Lässt sich ausblenden", texts().none { it.text == "</>" })
+    }
+
+    /** Mit allen Tasten bleibt für den Text wenig Platz. Er muss trotzdem ganz zu lesen sein. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-420dpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // echte Textbreiten
+    fun statusFitsNextToFiveKeys() {
+        val store = SignatureStore(context)
+        store.termuxEnabled = true
+        FileBridge.clear()
+        fun check(expected: String) {
+            open()
+            val status = texts().first()
+            assertEquals(expected, status.text.toString())
+            val layout = status.layout
+            val shown = (0 until layout.lineCount).sumOf { layout.getEllipsisCount(it) }
+            assertTrue("Abgeschnitten: $expected", shown == 0 && layout.lineCount <= 2 && layout.height <= status.height)
+        }
+        check("Signatur aus")
+        store.signature = "ZIEL"
+        store.pending = true
+        check("Signatur fällig: kommt vor die nächste Nachricht")
+        store.messageInterval = 10
+        store.takeDueSignature()
+        check("Noch 10 Nachricht(en) bis zur Signatur")
+        FileBridge.put("Code", "com.example.other")
+        check("📁 Text wartet auf ein Eingabefeld in der App")
+        FileBridge.clear()
     }
 
     // ------------------------------------------------------------------ Umschalttaste

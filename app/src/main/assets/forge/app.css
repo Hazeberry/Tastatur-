@@ -1,0 +1,27 @@
+/* FORGE in der Tastatur-App. Gehört zu app.js. */
+.app, .app body { height: 100%; } /* FORGE rechnet in dvh, das kennt WebView erst ab Version 108 */
+.app header { display: none; }
+.app:not(.ready) body { visibility: hidden; } /* sonst blitzt beim Laden die unfertige Leiste auf */
+#appChat { color: #91edc4; }
+
+@media (max-width: 760px) {
+  /* Modus, Start und Stop in die erste Zeile, der Rest darunter */
+  .app #mode { order: -3; }
+  .app #run { order: -2; }
+  .app #stop { order: -1; }
+}
+
+/* Tastatur offen oder Handy quer: Jede Zeile Code zählt. Eine Leiste, seitlich zu schieben, und vorn
+   steht, was man beim Tippen braucht. */
+@media (max-height: 620px) {
+  .app .toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-top: 6px; padding-bottom: 6px; }
+  .app .toolbar > *, .app #mode { flex: none; }
+  .app #mode, .app #stop { order: 0; }
+  .app #run { order: -6; }
+  .app #undo { order: -5; }
+  .app #redo { order: -4; }
+  .app #search { order: -3; }
+  .app #appChat { order: -2; }
+  .app #view { order: -1; }
+  .app #leftPane .bar, .app footer, .app #modeNote { display: none; }
+}

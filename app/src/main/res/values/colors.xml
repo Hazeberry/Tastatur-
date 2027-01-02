@@ -1,3 +1,7 @@
 <resources>
     <color name="ic_launcher_background">#5E3A55</color>
+
+    <!-- Wie in FORGE selbst -->
+    <color name="forge_background">#0C121A</color>
+    <color name="forge_accent">#91EDC4</color>
 </resources>

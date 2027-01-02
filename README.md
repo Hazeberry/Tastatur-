@@ -28,6 +28,8 @@ Excel, Bilder, ZIP ...) direkt in den Chat einfügen oder Dateien anhängen.
   **Archive** (ZIP, 7z, tar.gz ...), auch mehrere auf einmal. Wo die App es zulässt, auch als
   **Anhang**. Vorher zeigt eine **Vorschau** den fertigen Text; dort lässt sich eine **Abfrage**
   anhängen, Dateien abwählen und alles auch **in die Zwischenablage** kopieren
+- Taste **</>** öffnet **FORGE**, einen Arbeitsraum für Code: HTML, CSS und JavaScript aus dem Chat
+  ansehen, ändern, ausführen und zurück in den Chat geben
 - Taste **▶** (optional): eigene **Termux-Skripte** auf den markierten Text oder das ganze Feld
   anwenden, Kürzel wie `;;datum` ersetzen lassen
 - Passwortfelder werden nie gezählt und nie mit einer Signatur versehen
@@ -185,10 +187,67 @@ gibst, darf genau diese Datei lesen, sonst niemand. Die Kopien werden nach einem
 - Dateien über 100 MB werden nicht gelesen (bei Textdateien: nur der Anfang). Archive sind gegen
   "ZIP-Bomben" abgesichert (höchstens 40 MB je entpackter Datei, 200 MB insgesamt, 2000 Einträge).
 - Eingefügt wird nur in **die App, aus der du 📁 angetippt hast**, nie in ein Passwortfeld.
-  Wartet der Text länger als 3 Minuten, verfällt er.
+  Wartet der Text länger als 3 Minuten, verfällt er. Steht im Feld schon etwas, beginnt
+  mehrzeiliger Text in einer neuen Zeile.
 - Erscheint die Tastatur nach der Auswahl nicht von selbst, einmal ins Eingabefeld tippen.
 - Die APK ist rund 17 MB groß. Den größten Teil macht die Texterkennung aus (Programm und
   Sprachdaten, rund 9 MB), dann die PDF-Unterstützung.
+
+## FORGE (Taste </>)
+
+[FORGE](https://hazeberry.github.io/FORGE-Sandbox/) ist ein Arbeitsraum für Code: ein Editor mit
+Vorschau und Konsole für HTML, CSS und JavaScript. In der App läuft es in einem eigenen Fenster und
+komplett ohne Internet. Außer über **</>** öffnest du es über das Symbol **FORGE** bei deinen Apps.
+
+**Code aus dem Chat holen**
+
+1. Code oder die ganze Antwort der KI kopieren.
+2. Auf **</>** tippen. FORGE merkt, dass neuer Code in der Zwischenablage liegt, und bietet an, ihn zu
+   öffnen. Später geht das mit dem Knopf **📋 Kopiertes**.
+3. **Start** drücken.
+
+Aus einer ganzen Antwort nimmt FORGE nur den Code und stellt den passenden Modus ein. Kommen HTML, CSS
+und JavaScript getrennt, setzt es sie zu einer Seite zusammen. Was vorher im Editor stand, bleibt unter
+**Verlauf**.
+
+Manche Apps zeigen nach dem Markieren im Menü auch **In FORGE öffnen** (oft hinter ⋮). Ob es erscheint,
+bestimmt die App: Seit Android 11 sieht sie solche Einträge nur, wenn sie danach fragt.
+
+**Zurück in den Chat**
+
+**In den Chat** setzt den Code als Codeblock ins Eingabefeld der App, aus der du kommst, mit fälliger
+Signatur davor, genau wie bei 📁. Hat der Code schon etwas ausgegeben, kannst du **Ausgabe**, **Code**
+oder beides wählen. So bekommt die KI die Fehlermeldung im Wortlaut. Hast du FORGE über das Symbol
+geöffnet oder tippst mit einer anderen Tastatur, landet der Text in der Zwischenablage.
+
+**Tippen in FORGE**
+
+Statt der Statuszeile steht über den Buchstaben eine Reihe mit Code-Zeichen. `""`, `()` und `{}` kommen
+als Paar, der Cursor steht dazwischen; `→` führt hinaus, und ⌫ löscht ein leeres Paar wieder ganz.
+Eine Signatur kommt nie in den Code, und dort gezählt wird auch nichts.
+
+**Die drei Modi**
+
+| Modus | Wofür |
+| --- | --- |
+| HTML · ohne JavaScript | Seiten ansehen, Skripte bleiben aus |
+| JavaScript · Worker | Reines JavaScript, Ausgabe in der Konsole. Endet spätestens nach 5 Sekunden |
+| HTML + JavaScript | Seiten, die etwas tun (Spiele, Rechner ...). FORGE fragt vorher nach |
+
+**Gut zu wissen**
+
+- **Nichts kommt aus dem Netz oder geht hinaus.** Die App hat keine Internet-Berechtigung, also auch der
+  Code nicht, der darin läuft. Seiten, die Bibliotheken von einem CDN laden, funktionieren deshalb
+  nicht. Bitte die KI in dem Fall um eine Fassung ohne externe Dateien.
+- Speichert eine Seite etwas (`localStorage`), bleibt das bis zum nächsten **Start** erhalten.
+- Hängt der Code in einer Endlosschleife, bietet die App ab Android 10 an, ihn zu beenden. Dein Code
+  bleibt erhalten, und die Tastatur läuft die ganze Zeit weiter. Auf Android 8 und 9 hilft nur, FORGE in
+  der Liste der letzten Apps wegzuwischen.
+- **Export** speichert den Code als Datei, **Öffnen** liest eine ein. Was in FORGE liegt, gibt es nur auf
+  diesem Handy, und **beim Deinstallieren der App ist es weg**. Wichtiges also exportieren.
+- FORGE braucht "Android System WebView" (auf jedem Handy vorinstalliert). Startet es nicht, WebView im
+  Play Store aktualisieren.
+- Die Taste **</>** lässt sich in den Einstellungen ausblenden.
 
 ## Termux (Taste ▶)
 
@@ -275,7 +334,7 @@ geöffnet worden sein, sonst stellt Android keine Broadcasts zu.
   nicht. Eine Nachricht zählt, wenn ein gefülltes Eingabefeld leer wird (und du es nicht selbst
   mit der Löschtaste geleert hast). Das passt zu den üblichen Chat-Apps, kann aber bei
   Ausschneiden des ganzen Textes falsch zählen. Teste es einmal pro App.
-- Was die Datei-Taste nicht kann, steht oben unter "Dateien".
+- Was die Datei-Taste nicht kann, steht oben unter "Dateien", was für Code gilt, unter "FORGE".
 - Wortvorschläge, Swipe-Eingabe und Sprachen außer Deutsch (QWERTZ) gibt es nicht.
 - Die gebaute APK ist eine Debug-APK (mit Debug-Schlüssel signiert). Zum Verteilen über einen
   Store bräuchtest du einen eigenen Release-Schlüssel.
@@ -300,8 +359,12 @@ app/src/main/java/de/hazeberry/keyboard/
   AttachmentProvider.kt Dateien für Anhänge bereitstellen
   FileCompose.kt        Abfrage-Vorlagen und Zusammensetzen von Abfrage + Dateien
   FileBridge.kt         Übergabe von Text und Anhängen an die Tastatur
+  ForgeActivity.kt      Fenster von FORGE, Weg in den Chat und zurück, Öffnen und Export
+  ForgeCode.kt          Code in KI-Antworten finden, Text für den Chat bauen (ohne Android-Code)
+  ForgePage.kt          Setzt FORGE und den Zusatz der App zu einer Seite zusammen
   TermuxClient.kt       Termux-Befehle starten (RUN_COMMAND), Ergebnis empfangen
   TermuxLogic.kt        Regeln der Termux-Anbindung, Einrichtungsskript
+app/src/main/assets/forge/     FORGE (unverändert), Zusatz der App, Lizenzen (MIT)
 app/src/main/assets/tessdata/  Sprachdaten Deutsch/Englisch (tessdata_fast, Apache-2.0)
 app/src/test/           Tests (gradle testDebugUnitTest): alle Formate mit echten
                         Beispieldateien, dazu Robolectric-Tests für Dialoge, Anhänge und Tastatur

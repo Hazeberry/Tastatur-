@@ -8,7 +8,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.Switch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -183,5 +185,25 @@ class SettingsActivityTest {
         click(settings.button("Beispiel einfügen"))
         assertNull(question())
         assertTrue(field.text.startsWith("[Erinnerung an das Ziel]"))
+    }
+
+    // ------------------------------------------------------------------ FORGE
+
+    @Test
+    fun forgeKeyCanBeHiddenAndForgeOpensFromHere() {
+        val settings = open()
+        val switch = settings.find(Switch::class.java) { it.text.startsWith("Taste </>") }
+        assertTrue(switch.isChecked)
+        switch.isChecked = false
+        settings.pause()
+        assertFalse(store.forgeKey)
+        settings.resume()
+        assertFalse(switch.isChecked)
+
+        click(settings.button("FORGE öffnen"))
+        val started = shadowOf(settings.get()).nextStartedActivity
+        assertEquals(ForgeActivity::class.java.name, started.component?.className)
+        // Ohne Chat dahinter kommt der Code in die Zwischenablage statt in irgendein Feld.
+        assertNull(started.getStringExtra(ForgeActivity.EXTRA_PACKAGE))
     }
 }

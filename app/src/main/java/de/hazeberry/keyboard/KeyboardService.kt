@@ -13,8 +13,10 @@ import android.icu.text.BreakIterator
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -50,6 +52,16 @@ private val EMOJIS = listOf(
     "🎉", "❤️", "💬", "📌", "📎", "🔧", "🐛", "📝", "📦", "🔒"
 )
 
+/**
+ * Die Tasten über den Buchstaben, solange man in FORGE tippt: Zeichen, die in HTML, CSS und JavaScript
+ * am häufigsten vorkommen und sonst jedes Mal ein bis zwei Umschaltungen kosten. Paare kommen zusammen,
+ * und der Cursor steht dazwischen: FORGE schließt Klammern nicht von selbst.
+ */
+private val CODE_KEYS = listOf("<", ">", "=", "\"\"", "()", "{}", ":", ";", "-")
+
+/** Wonach sich die oberste Leiste richtet. Ändert sich das, wird sie neu gebaut. */
+private data class Bar(val code: Boolean, val termux: Boolean, val forge: Boolean)
+
 class KeyboardService : InputMethodService() {
 
     companion object {
@@ -68,6 +80,11 @@ class KeyboardService : InputMethodService() {
 
         /** So lange muss man ⇧ oder eine Taste mit Langdruck halten. */
         private const val LONG_PRESS_MS = 450L
+
+        /** Ist diese Tastatur gerade die ausgewählte? */
+        fun isSelected(context: Context): Boolean =
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+                .orEmpty().startsWith("${context.packageName}/")
     }
 
     private lateinit var store: SignatureStore
@@ -123,8 +140,8 @@ class KeyboardService : InputMethodService() {
     private var termuxActions: List<String>? = null
     private var termuxActionsError: String? = null
 
-    /** Ob die Leiste mit Termux-Taste gebaut wurde (Einstellung kann sich ändern). */
-    private var barHasTermux = false
+    /** So wurde die Leiste gebaut. */
+    private var bar = Bar(code = false, termux = false, forge = false)
 
     override fun onCreate() {
         super.onCreate()
@@ -149,31 +166,9 @@ class KeyboardService : InputMethodService() {
             setBackgroundColor(palette.background)
             setPadding(dp(4), dp(2), dp(4), dp(8))
         }
-        val status = TextView(this).apply {
-            textSize = 12f
-            setTextColor(palette.hint)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(8), 0)
-        }
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        bar.addView(status, LinearLayout.LayoutParams(0, dp(36), 1f))
-        barHasTermux = store.termuxEnabled
-        val width = if (barHasTermux) 46 else 52
-        if (barHasTermux) {
-            // Tippen: Standard-Aktion. Lange drücken: Liste aller Aktionen.
-            bar.addView(smallKey("▶", width, onLongPress = { showTermuxPage() }) { runDefaultAction() })
-        }
-        bar.addView(smallKey("📁", width) { openFilePicker() })
-        bar.addView(smallKey("Sig", width) { insertSignatureManually() })
-        bar.addView(smallKey("🌐", width) { showKeyboardPicker() })
-
+        bar = wantedBar()
         val keys = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        container.addView(bar)
+        container.addView(if (bar.code) codeRow() else statusRow())
         container.addView(keys)
 
         // Liegt über der untersten Tastenreihe und nimmt keine Berührungen an: Man kann weitertippen.
@@ -192,7 +187,6 @@ class KeyboardService : InputMethodService() {
         }
 
         keysContainer = keys
-        statusView = status
         messageView = message
         render()
         refreshStatus()
@@ -206,6 +200,55 @@ class KeyboardService : InputMethodService() {
                     .apply { setMargins(dp(6), 0, dp(6), dp(8)) }
             )
         }
+    }
+
+    private fun wantedBar() = Bar(inForge(), store.termuxEnabled, store.forgeKey)
+
+    /** Links, wann die Signatur kommt, rechts die Sondertasten. */
+    private fun statusRow(): LinearLayout {
+        val status = TextView(this).apply {
+            setTextColor(palette.hint)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            // Neben fünf Tasten ist es eng: zwei Zeilen, und die Schrift wird kleiner, bevor etwas fehlt.
+            setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, TypedValue.COMPLEX_UNIT_SP)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(4), 0)
+        }
+        statusView = status
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(status, LinearLayout.LayoutParams(0, dp(36), 1f))
+        val width = if (bar.termux || bar.forge) 46 else 52
+        if (bar.termux) {
+            // Tippen: Standard-Aktion. Lange drücken: Liste aller Aktionen.
+            row.addView(smallKey("▶", width, onLongPress = { showTermuxPage() }) { runDefaultAction() })
+        }
+        if (bar.forge) row.addView(smallKey("</>", width) { openForge() })
+        row.addView(smallKey("📁", width) { openFilePicker() })
+        row.addView(smallKey("Sig", width) { insertSignatureManually() })
+        row.addView(smallKey("🌐", width) { showKeyboardPicker() })
+        return row
+    }
+
+    /** In FORGE steht hier, was beim Programmieren ständig fehlt. So breit wie die Buchstaben darunter. */
+    private fun codeRow(): LinearLayout {
+        statusView = null
+        fun move(code: Int) {
+            typedBuffer.setLength(0) // Davor steht jetzt etwas anderes, also kein Kürzel mehr.
+            sendDownUpKeyEvents(code)
+        }
+        val keys = CODE_KEYS.map { s ->
+            key(s, 1f, Kind.SPECIAL) {
+                onChar(s)
+                if (s.length == 2) move(KeyEvent.KEYCODE_DPAD_LEFT)
+            }
+        } + key("←", 1f, Kind.SPECIAL, repeat = true) { move(KeyEvent.KEYCODE_DPAD_LEFT) } +
+            key("→", 1f, Kind.SPECIAL, repeat = true) { move(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        keys.forEach { it.layoutParams.height = dp(32) }
+        return row(keys)
     }
 
     private fun render() {
@@ -526,10 +569,19 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    /** Tippt der Nutzer gerade in FORGE? Ein anderes Feld der App ist das nicht. */
+    private fun inForge(): Boolean {
+        val info = currentInputEditorInfo ?: return false
+        return info.packageName == packageName && info.privateImeOptions == ForgeActivity.FIELD
+    }
+
+    /** Kann hier eine Nachricht stehen? Nur dort zählt die Signatur, nicht im Code und nie bei Passwörtern. */
+    private fun isMessageField(): Boolean = !isSensitiveField() && !inForge()
+
     /** Setzt Text ein. Ist das Feld leer und die Signatur fällig, kommt sie davor. */
     private fun insertText(text: String) {
         val ic = currentInputConnection ?: return
-        if (!isSensitiveField() && isFieldEmpty()) {
+        if (isMessageField() && isFieldEmpty()) {
             store.takeDueSignature()?.let {
                 ic.commitText(it + "\n\n", 1)
                 refreshStatus()
@@ -569,6 +621,11 @@ class KeyboardService : InputMethodService() {
         val ic = currentInputConnection ?: return
         val count = if (ic.getSelectedText(0).isNullOrEmpty()) lastCharLength(ic) else 0
         if (count > 0) {
+            // Im Code verschwindet ein leeres Paar wie "()" ganz, so wie es mit einer Taste gekommen ist.
+            // Mit Entf, denn aus deleteSurroundingText(1, 1) macht der Editor von FORGE eine einzelne ⌫.
+            if (inForge() && "${ic.getTextBeforeCursor(1, 0)}${ic.getTextAfterCursor(1, 0)}" in CODE_KEYS) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_FORWARD_DEL)
+            }
             ic.deleteSurroundingText(count, 0)
             openTriggers.forEach { it.deleted(count) }
         } else {
@@ -636,18 +693,34 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    /** Öffnet FORGE. Von dort geht es mit "In den Chat" hierher zurück, über [insertPendingFile]. */
+    internal fun openForge() {
+        val intent = Intent(this, ForgeActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(ForgeActivity.EXTRA_PACKAGE, currentInputEditorInfo?.packageName)
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            showMessage("FORGE konnte nicht geöffnet werden.")
+        }
+    }
+
     /**
-     * Setzt zuvor gewählte Dateien ein, sobald die App, aus der 📁 kam, wieder ein Eingabefeld
-     * hat. Das klappt auch, wenn die Tastatur dabei noch nicht sichtbar ist.
+     * Setzt zuvor gewählte Dateien oder Text aus FORGE ein, sobald die App, aus der 📁 oder </> kam,
+     * wieder ein Eingabefeld hat. Das klappt auch, wenn die Tastatur dabei noch nicht sichtbar ist.
      */
     internal fun insertPendingFile(info: EditorInfo?) {
         val ic = currentInputConnection
         if (!FileBridge.hasPending() || info == null || ic == null) return
         if (info.inputType == InputType.TYPE_NULL) return
-        // Dateiinhalt gehört nie in ein Passwortfeld. Er wartet, bis ein normales Feld kommt.
-        if (isSensitiveField()) return
+        // Weder in ein Passwortfeld noch in den Code. Er wartet, bis ein normales Feld kommt.
+        if (!isMessageField()) return
         FileBridge.take(info.packageName)?.let { text ->
-            insertText(text)
+            // Mehrzeiliges beginnt in einer eigenen Zeile. Sonst klebt ein Codeblock am Text davor, und
+            // kein Chat erkennt ihn als Code.
+            val before = ic.getTextBeforeCursor(1, 0)
+            val glued = '\n' in text && !before.isNullOrEmpty() && !before.endsWith("\n")
+            insertText(if (glued) "\n$text" else text)
             updateAutoCap()
         }
         FileBridge.takeAttachments(info.packageName)?.let { list ->
@@ -963,7 +1036,7 @@ class KeyboardService : InputMethodService() {
 
     private fun statusText(): String = when {
         termuxJobs > 0 -> "⏳ Termux: ${termuxLabel ?: "läuft"} …"
-        FileBridge.hasPending() -> "📁 Datei wartet auf ein Eingabefeld in der App"
+        FileBridge.hasPending() -> "📁 Text wartet auf ein Eingabefeld in der App"
         !store.enabled || store.signature.isBlank() -> "Signatur aus"
         store.isDue() -> "Signatur fällig: kommt vor die nächste Nachricht"
         else -> store.messagesUntilDue()?.let { "Noch $it Nachricht(en) bis zur Signatur" }
@@ -978,8 +1051,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        // Termux-Taste ein- oder ausgeschaltet: Leiste neu aufbauen.
-        if (store.termuxEnabled != barHasTermux) setInputView(onCreateInputView())
+        if (wantedBar() != bar) setInputView(onCreateInputView())
         fieldHadText = !isFieldEmpty()
         if (!restarting) {
             val cls = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
@@ -1022,7 +1094,7 @@ class KeyboardService : InputMethodService() {
         // Markiert oder Cursor deutlich zurückgesetzt: getippte Folge gilt nicht mehr für Kürzel.
         if (newSelStart != newSelEnd || oldSelStart - newSelStart > 2) typedBuffer.setLength(0)
         val empty = isFieldEmpty()
-        if (!isSensitiveField() && empty && fieldHadText) {
+        if (isMessageField() && empty && fieldHadText) {
             store.registerMessageSent()
             refreshStatus()
         }
