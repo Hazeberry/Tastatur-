@@ -32,6 +32,7 @@ Excel, Bilder, ZIP ...) direkt in den Chat einfügen oder Dateien anhängen.
   ansehen, ändern, ausführen und zurück in den Chat geben
 - Taste **▶** (optional): eigene **Termux-Skripte** auf den markierten Text oder das ganze Feld
   anwenden, Kürzel wie `;;datum` ersetzen lassen
+- **Tastenklang** wie bei einer mechanischen Tastatur, in vier Arten und abschaltbar
 - Passwortfelder werden nie gezählt und nie mit einer Signatur versehen
 - Hell/Dunkel folgt dem System
 
@@ -56,6 +57,21 @@ Lokal geht es mit Android Studio (Ordner öffnen) oder mit `gradle assembleDebug
 4. In der KI-App tippen. Ein Tipp auf 🌐 wechselt zurück zu deiner vorigen Tastatur, langes
    Drücken zeigt alle zur Auswahl. Wieder hierher kommst du über das kleine Tastatur-Symbol ganz
    unten am Bildschirmrand, das Android beim Tippen zeigt.
+
+## Tastenklang
+
+Jede Taste klickt beim Drücken und leiser beim Loslassen. Leertaste, Enter und ⌫ klingen größer als
+die Buchstaben. In den Einstellungen unter **Klang und Vibration** wählst du **Satt** (vorgegeben),
+**Hell**, **Weich**, **Schreibmaschine** oder **Aus**, hörst gleich eine Kostprobe und stellst die
+Lautstärke ein.
+
+- Der Klang zählt zu den Systemtönen: Steht das Handy auf lautlos oder Vibration, bleiben auch die
+  Tasten still. Ist er trotz vollem Regler zu leise, hilft die Lautstärke der Systemtöne in den
+  Android-Einstellungen (bei Samsung der Regler „System“).
+- Jede Taste hat mehrere Klänge. Welcher kommt, entscheidet der Zufall und nie der Buchstabe; der Klang
+  verrät also nicht, welchen du tippst.
+- Mit Bluetooth-Kopfhörern kommt er etwas verspätet.
+- Alle Klänge sind berechnet, nicht aufgenommen: `tools/tastenklang.py`.
 
 ## Dateien (📁)
 

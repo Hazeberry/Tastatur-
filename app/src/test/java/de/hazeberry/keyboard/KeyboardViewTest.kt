@@ -1,7 +1,10 @@
 package de.hazeberry.keyboard
 
+import android.content.Context
 import android.content.pm.PackageInfo
 import android.graphics.Rect
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
@@ -48,6 +51,7 @@ class KeyboardViewTest {
     }
 
     private fun open(type: Int = InputType.TYPE_CLASS_TEXT) {
+        audio.setStreamVolume(AudioManager.STREAM_SYSTEM, 5, 0) // Hier ist das Handy sonst stumm.
         val info = EditorInfo().apply { packageName = "com.example.chat"; inputType = type }
         keyboard = newKeyboard().apply { connect(editor.connection, info); onStartInput(info, false); open() }
         idle(1000) // Die Uhr startet hier fast bei 0, das erste Antippen von ⇧ wäre sonst ein doppeltes.
@@ -127,6 +131,110 @@ class KeyboardViewTest {
 
     /** Tippt auf der Buchstabenseite, samt Leertaste und Punkt. */
     private fun type(s: String) = s.forEach { tap(if (it == ' ') "␣" else it.toString()) }
+
+    // ------------------------------------------------------------------ Tastenklang
+
+    private val store get() = SignatureStore(context)
+    private val audio get() = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    /** Die Klänge seit dem letzten Aufruf: Datei und Lautstärke. */
+    private fun played(): List<Pair<Int, Float>> {
+        val sound = ReflectionHelpers.getField<KeySound>(keyboard, "sound")
+        shadowOf(sound.handler.looper).idle()
+        val pool = shadowOf(sound.pool ?: return emptyList())
+        val playbacks = KeySoundStyle.entries.flatMap { it.all }
+            .flatMap { file -> pool.getResourcePlaybacks(file).map { file to it } }
+        pool.clearPlayed()
+        assertTrue("Anderes Tempo kommt später an", playbacks.all { it.second.rate == 1f })
+        return playbacks.map { (file, playback) -> file to playback.leftVolume }
+    }
+
+    private fun assertPlays(expected: List<Int>, action: () -> Unit) {
+        played()
+        action()
+        val files = played().map { it.first }
+        assertEquals("Genau ein Klang: $files", 1, files.size)
+        assertTrue("${files.single()} nicht in $expected", files.single() in expected)
+    }
+
+    @Test
+    fun everyKeyClicksDownAndUp() {
+        open()
+        val style = KeySoundStyle.RICH // So klingt es, ohne dass man etwas einstellt.
+        val keys = mapOf(
+            "a" to SoundKey.LETTER, "," to SoundKey.LETTER, "⇧" to SoundKey.LETTER, "Sig" to SoundKey.LETTER,
+            "␣" to SoundKey.SPACE, "⏎" to SoundKey.ENTER, "⌫" to SoundKey.DELETE
+        )
+        for ((label, key) in keys) {
+            assertPlays(style.down(key)) { press(label) }
+            assertPlays(style.up(key)) { release(label) }
+        }
+        val pool = ReflectionHelpers.getField<KeySound>(keyboard, "sound").pool!!
+        val usage = ReflectionHelpers.getField<AudioAttributes>(pool, "mAttributes").usage
+        assertEquals("Auf lautlos muss Ruhe sein", AudioAttributes.USAGE_ASSISTANCE_SONIFICATION, usage)
+    }
+
+    /** Sonst könnte man aus einer Tonaufnahme heraushören, was jemand tippt. */
+    @Test
+    fun soundSaysNothingAboutTheLetter() {
+        open()
+        for (letter in listOf("a", "m")) {
+            val files = (1..80).map {
+                played()
+                press(letter)
+                val file = played().single().first
+                release(letter)
+                file
+            }
+            assertEquals("Taste $letter", KeySoundStyle.RICH.down(SoundKey.LETTER).toSet(), files.toSet())
+            assertTrue("Zweimal nacheinander derselbe Klang", files.zipWithNext().none { (a, b) -> a == b })
+        }
+    }
+
+    @Test
+    fun heldBackspaceClicksOnce() {
+        editor.connection.commitText("x".repeat(100), 1)
+        open()
+        assertPlays(KeySoundStyle.RICH.down(SoundKey.DELETE)) { press("⌫"); idle(2000) }
+        assertTrue("Gelöscht wird trotzdem", editor.text.length < 80)
+        assertPlays(KeySoundStyle.RICH.up(SoundKey.DELETE)) { release("⌫") }
+    }
+
+    @Test
+    fun silentPhoneKeepsKeysSilent() {
+        open()
+        audio.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0)
+        played()
+        type("ab c")
+        assertEquals(emptyList<Any>(), played())
+        audio.setStreamVolume(AudioManager.STREAM_SYSTEM, 5, 0)
+        assertPlays(KeySoundStyle.RICH.down(SoundKey.LETTER)) { press("a") }
+    }
+
+    @Test
+    fun settingsApplyInTheNextField() {
+        open()
+        store.keySound = KeySoundStyle.BRIGHT
+        switchTo(chat)
+        assertPlays(KeySoundStyle.BRIGHT.down(SoundKey.LETTER)) { press("a") }
+        release("a")
+
+        fun loudest(volume: Int): Float {
+            store.keySoundVolume = volume
+            played()
+            repeat(20) { tap("a") }
+            return played().maxOf { it.second }
+        }
+        assertEquals(1f, loudest(100), 0.15f)
+        assertEquals(0.25f, loudest(50), 0.04f)
+        assertEquals(0f, loudest(0), 0f)
+
+        store.keySound = null
+        switchTo(chat)
+        played()
+        type("ab c")
+        assertEquals(emptyList<Any>(), played())
+    }
 
     // ------------------------------------------------------------------ Andere Tastatur (🌐)
 

@@ -15,6 +15,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -35,6 +36,7 @@ class SettingsActivity : Activity() {
     }
 
     private lateinit var store: SignatureStore
+    private lateinit var sound: KeySound
     private lateinit var systemStatus: TextView
     private lateinit var counterStatus: TextView
     private lateinit var enabledSwitch: Switch
@@ -44,6 +46,7 @@ class SettingsActivity : Activity() {
     private var knownSignature = ""
     private lateinit var messagesField: EditText
     private lateinit var minutesField: EditText
+    private lateinit var soundButton: Button
     private lateinit var hapticsSwitch: Switch
     private lateinit var fileHeaderSwitch: Switch
     private lateinit var filePreviewSwitch: Switch
@@ -59,8 +62,14 @@ class SettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SignatureStore(this)
+        sound = KeySound(this, store)
         setContentView(buildUi())
         loadValues()
+    }
+
+    override fun onDestroy() {
+        sound.release()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -136,6 +145,19 @@ class SettingsActivity : Activity() {
             refreshStatus()
             Toast.makeText(this, "Gespeichert", Toast.LENGTH_SHORT).show()
         })
+
+        page.addView(heading("Klang und Vibration"))
+        soundButton = button("") { chooseKeySound() }
+        page.addView(soundButton)
+        page.addView(note("Lautstärke der Tasten"))
+        page.addView(volumeBar())
+        page.addView(
+            note(
+                "Steht das Handy auf lautlos oder Vibration, bleiben auch die Tasten still. Die Lautstärke " +
+                    "hängt außerdem von den Systemtönen des Handys ab (bei Samsung der Regler „System“)."
+            )
+        )
+        page.addView(hapticsSwitch)
 
         page.addView(heading("Tastatur ausprobieren"))
         page.addView(input("Hier tippen", multiline = true))
@@ -247,7 +269,6 @@ class SettingsActivity : Activity() {
         })
 
         page.addView(heading("Allgemein"))
-        page.addView(hapticsSwitch)
         page.addView(
             note(
                 "Alles bleibt auf dem Gerät. Die App hat keine Internet-Berechtigung. " +
@@ -346,10 +367,53 @@ class SettingsActivity : Activity() {
             .show()
     }
 
+    // ------------------------------------------------------------------ Tastenklang
+
+    private fun showKeySound() {
+        soundButton.text = "Tastenklang: ${store.keySound?.label ?: "aus"}"
+    }
+
+    /** Jeder Klang ist beim Antippen gleich zu hören. */
+    private fun chooseKeySound() {
+        val styles = listOf(null) + KeySoundStyle.entries
+        AlertDialog.Builder(this)
+            .setTitle("Tastenklang")
+            .setSingleChoiceItems(
+                styles.map { it?.label ?: "Aus" }.toTypedArray(), styles.indexOf(store.keySound)
+            ) { _, which ->
+                store.keySound = styles[which]
+                showKeySound()
+                playSample()
+            }
+            .setPositiveButton("Fertig", null)
+            .show()
+    }
+
+    private fun volumeBar() = SeekBar(this).apply {
+        contentDescription = "Lautstärke der Tasten"
+        max = 100
+        progress = store.keySoundVolume
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                if (fromUser) store.keySoundVolume = value
+            }
+            override fun onStartTrackingTouch(bar: SeekBar) = Unit
+            override fun onStopTrackingTouch(bar: SeekBar) = playSample()
+        })
+    }
+
+    private fun playSample() {
+        sound.preview()
+        if (sound.muted && store.keySound != null) {
+            Toast.makeText(this, "Dein Handy ist stumm, deshalb hörst du nichts.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     // ------------------------------------------------------------------ Daten
 
     private fun loadValues() {
         enabledSwitch.isChecked = store.enabled
+        showKeySound()
         hapticsSwitch.isChecked = store.haptics
         fileHeaderSwitch.isChecked = store.fileHeader
         filePreviewSwitch.isChecked = store.filePreview

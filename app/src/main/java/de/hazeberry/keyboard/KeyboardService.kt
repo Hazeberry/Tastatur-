@@ -92,6 +92,7 @@ class KeyboardService : InputMethodService() {
 
     private lateinit var store: SignatureStore
     private lateinit var palette: Palette
+    private lateinit var sound: KeySound
 
     private var keysContainer: LinearLayout? = null
     private var statusView: TextView? = null
@@ -150,6 +151,13 @@ class KeyboardService : InputMethodService() {
         super.onCreate()
         store = SignatureStore(this)
         palette = Palette(isNight())
+        sound = KeySound(this, store)
+        sound.prepare()
+    }
+
+    override fun onDestroy() {
+        sound.release()
+        super.onDestroy()
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -405,6 +413,13 @@ class KeyboardService : InputMethodService() {
             onLongPress?.invoke()
         }
 
+        private val soundKey = when (label) {
+            "␣" -> SoundKey.SPACE
+            "⏎" -> SoundKey.ENTER
+            "⌫" -> SoundKey.DELETE
+            else -> SoundKey.LETTER
+        }
+
         var letter: Char? = null
 
         private val repeater = object : Runnable {
@@ -430,6 +445,7 @@ class KeyboardService : InputMethodService() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
+                    sound.down(soundKey)
                     if (store.haptics) v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     if (onLongPress != null) {
                         // Mit Langdruck: erst beim Loslassen entscheiden, was gemeint war.
@@ -442,6 +458,7 @@ class KeyboardService : InputMethodService() {
                 }
                 MotionEvent.ACTION_UP -> {
                     v.isPressed = false
+                    sound.up(soundKey)
                     this@KeyView.removeCallbacks(repeater)
                     if (onLongPress != null) {
                         this@KeyView.removeCallbacks(longPress)
@@ -510,6 +527,7 @@ class KeyboardService : InputMethodService() {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 key.isPressed = true
+                sound.down(SoundKey.LETTER)
                 if (store.haptics) key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 val now = SystemClock.uptimeMillis()
                 val doubleTap = now - lastShiftTap < 350
@@ -526,6 +544,7 @@ class KeyboardService : InputMethodService() {
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 key.isPressed = false
+                if (event.actionMasked == MotionEvent.ACTION_UP) sound.up(SoundKey.LETTER)
                 key.removeCallbacks(lockShift)
                 if (typedWhileShiftHeld) {
                     updateAutoCap()
@@ -1077,6 +1096,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        sound.prepare() // Vielleicht wurde in den Einstellungen ein anderer Klang gewählt.
         if (wantedBar() != bar) setInputView(onCreateInputView())
         if (!restarting) {
             val cls = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS

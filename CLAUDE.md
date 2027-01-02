@@ -53,6 +53,12 @@ dort Fassungen, Prüfsummen und Cache-Schlüssel mitziehen.
   Android 12 zeigen sie nur zwei Zeilen, rund 65 Zeichen: kurz halten, das Wichtigste zuerst.
 - Die Umschalttaste hat eine eigene Berührungslogik (`onShiftTouch`), weil sie schon beim Berühren
   wirken muss. Tasten mit Langdruck entscheiden sonst erst beim Loslassen.
+- `KeySound` spielt zu jeder Taste einen Klang (`SoundPool`, Nutzungsart "Systemton", also still bei
+  lautlos und Vibration). Alles läuft in seinem eigenen Thread, weil `play()` dort, wo es aufgerufen wird,
+  bis zu 10 ms braucht. Welche Fassung kommt, entscheidet der Zufall und **nie der Buchstabe**, sonst
+  verriete eine Tonaufnahme den Text. Die Dateien in `res/raw` berechnet `tools/tastenklang.py` (mit Festwerten
+  für den Zufall, also jederzeit wiederholbar); 48 kHz und Abspieltempo 1 müssen bleiben, sonst nimmt Android
+  den langsamen Weg zum Lautsprecher. Keine fremden Aufnahmen einbauen: Ihre Herkunft ist selten klar.
 - `SignatureStore`: alle Einstellungen in SharedPreferences. `TaskerReceiver`: Broadcast-API,
   Signatur ändern nur mit Token. `SettingsActivity`: Einrichtung, UI ebenfalls programmatisch;
   speichert beim Verlassen alle Felder, die Signatur aber nur, wenn sie dort geändert wurde
@@ -193,7 +199,9 @@ dort Fassungen, Prüfsummen und Cache-Schlüssel mitziehen.
   `KeyboardViewTest` tippt darauf mit echten Berührungen, auch mit mehreren Fingern.
 - Wer misst, ob Text passt, braucht `@GraphicsMode(NATIVE)`. Sonst ist bei Robolectric jedes Zeichen einen
   Pixel breit, und der Test wird nie rot.
-- `SettingsActivityTest` (Robolectric): Abfragen bearbeiten, Rückfragen, was gespeichert wird.
+- `SettingsActivityTest` (Robolectric): Abfragen bearbeiten, Rückfragen, Tastenklang, was gespeichert wird.
+- `KeySoundTest` prüft Format und Zuordnung der Klangdateien. Wie sie klingen, prüft kein Test. Ohne
+  `setStreamVolume` ist das Handy bei Robolectric stumm, und es erklingt nichts.
 - FORGE: `ForgeCodeTest` (JVM). `ForgePageTest` führt die echte Seite samt `app.js` in Chrome ohne Fenster
   aus (wird ohne Chrome übersprungen, die CI hat eins). `ForgeActivityTest` (Robolectric) prüft das Fenster
   darum, die Seite spielt dort `FakeForge`. Prozesse und App-Stapel kennt Robolectric nicht.

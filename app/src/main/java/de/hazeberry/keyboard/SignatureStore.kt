@@ -44,6 +44,23 @@ class SignatureStore(context: Context) {
             prefs.edit().putBoolean(K_HAPTICS, value).apply()
         }
 
+    /** Klang der Tasten, null = aus. */
+    var keySound: KeySoundStyle?
+        get() {
+            val name = prefs.getString(K_KEY_SOUND, KeySoundStyle.RICH.name)
+            return KeySoundStyle.entries.find { it.name == name }
+        }
+        set(value) {
+            prefs.edit().putString(K_KEY_SOUND, value?.name ?: "OFF").apply()
+        }
+
+    /** Lautstärke des Tastenklangs in Prozent, zusätzlich zur Lautstärke des Handys. */
+    var keySoundVolume: Int
+        get() = prefs.getInt(K_KEY_SOUND_VOLUME, 70)
+        set(value) {
+            prefs.edit().putInt(K_KEY_SOUND_VOLUME, value.coerceIn(0, 100)).apply()
+        }
+
     /** Beim Einfügen einer einzelnen Datei "[Datei: name]" darüber setzen. Bei mehreren immer. */
     var fileHeader: Boolean
         get() = prefs.getBoolean(K_FILE_HEADER, true)
@@ -175,6 +192,8 @@ class SignatureStore(context: Context) {
         const val K_MESSAGES = "message_interval"
         const val K_MINUTES = "minute_interval"
         const val K_HAPTICS = "haptics"
+        const val K_KEY_SOUND = "key_sound"
+        const val K_KEY_SOUND_VOLUME = "key_sound_volume"
         const val K_TOKEN = "tasker_token"
         const val K_FILE_HEADER = "file_header"
         const val K_FILE_PREVIEW = "file_preview"

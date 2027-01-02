@@ -3,11 +3,13 @@ package de.hazeberry.keyboard
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.SeekBar
 import android.widget.Switch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +23,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowToast
+import org.robolectric.util.ReflectionHelpers
+import java.time.Duration
 
 /** Einstellungen auf dem simulierten Android: Vorlagen bearbeiten, Rückfragen, Speichern. */
 @RunWith(RobolectricTestRunner::class)
@@ -54,6 +59,75 @@ class SettingsActivityTest {
     }
 
     private fun question(): AlertDialog? = ShadowAlertDialog.getLatestAlertDialog()?.takeIf { it.isShowing }
+
+    // ------------------------------------------------------------------ Tastenklang
+
+    private fun setSystemVolume(volume: Int) = (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        .setStreamVolume(AudioManager.STREAM_SYSTEM, volume, 0)
+
+    /** Lädt die Klänge fertig, wartet die Kostprobe ab und gibt zurück, was dabei erklungen ist. */
+    private fun ActivityController<SettingsActivity>.sample(): List<Int> {
+        val sound = ReflectionHelpers.getField<KeySound>(get(), "sound")
+        val looper = shadowOf(sound.handler.looper)
+        looper.idle()
+        val pool = shadowOf(sound.pool ?: return emptyList())
+        val files = KeySoundStyle.entries.flatMap { it.all }
+        assertTrue("Erst laden, dann spielen", files.none { pool.wasResourcePlayed(it) })
+        store.keySound!!.all.forEach { pool.notifyResourceLoaded(it, true) }
+        looper.idleFor(Duration.ofSeconds(3))
+        return files.filter { pool.wasResourcePlayed(it) }.also { pool.clearPlayed() }
+    }
+
+    @Test
+    fun choosingASoundPlaysAndStoresIt() {
+        setSystemVolume(5)
+        val settings = open()
+        val button = settings.button("Tastenklang")
+        assertEquals("Tastenklang: Satt", button.text)
+        click(button)
+        val list = question()!!.listView
+        assertEquals(listOf("Aus", "Satt", "Hell", "Weich", "Schreibmaschine"), (0 until list.count).map { list.getItemAtPosition(it) })
+        assertEquals("Der jetzige ist markiert", 1, list.checkedItemPosition)
+
+        for ((row, style) in KeySoundStyle.entries.withIndex()) {
+            shadowOf(question()).clickOnItem(row + 1)
+            assertEquals(style, store.keySound)
+            assertEquals("Tastenklang: ${style.label}", button.text)
+            val played = settings.sample()
+            assertTrue("Nur der gewählte Klang", style.all.containsAll(played))
+            for (key in listOf(SoundKey.LETTER, SoundKey.SPACE, SoundKey.ENTER)) {
+                assertTrue("$key beim Drücken", played.any { it in style.down(key) })
+                assertTrue("$key beim Loslassen", played.any { it in style.up(key) })
+            }
+        }
+
+        shadowOf(question()).clickOnItem(0)
+        assertEquals(null, store.keySound)
+        assertEquals("Tastenklang: aus", button.text)
+        assertEquals(emptyList<Int>(), settings.sample())
+        assertNull("Mit Ton gibt es nichts zu erklären", ShadowToast.getLatestToast())
+        settings.pause()
+        assertNull("Bleibt auch nach dem Verlassen aus", store.keySound)
+    }
+
+    @Test
+    fun volumeIsStoredAndASilentPhoneIsExplained() {
+        setSystemVolume(5)
+        val settings = open()
+        val bar = settings.find(SeekBar::class.java) { true }
+        assertEquals(70, bar.progress)
+        val listener = shadowOf(bar).onSeekBarChangeListener
+        listener.onStartTrackingTouch(bar)
+        listener.onProgressChanged(bar, 40, true)
+        listener.onStopTrackingTouch(bar)
+        assertEquals(40, store.keySoundVolume)
+        assertTrue("Man hört die neue Lautstärke", settings.sample().isNotEmpty())
+        assertNull(ShadowToast.getLatestToast())
+
+        setSystemVolume(0)
+        listener.onStopTrackingTouch(bar)
+        assertTrue(ShadowToast.getTextOfLatestToast().contains("stumm"))
+    }
 
     // ------------------------------------------------------------------ Abfragen
 
