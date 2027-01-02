@@ -38,9 +38,14 @@ dort Fassungen, Prüfsummen und Cache-Schlüssel mitziehen.
 ### Tastatur und Signatur
 - `KeyboardService` (InputMethodService): komplette UI programmatisch (keine XML-Layouts),
   Signatur-Logik, Erkennung "Nachricht gesendet" (Feld war gefüllt und ist jetzt leer, siehe
-  `onUpdateSelection`). Alles Getippte läuft über `type()`, Text aus Dateien und Skripten über
+  `trackMessage`). Alles Getippte läuft über `type()`, Text aus Dateien und Skripten über
   `insertText()`; beide stellen bei leerem Feld eine fällige Signatur voran. Passwortfelder
   (`isSensitiveField`) sind überall ausgenommen.
+- Dass die App ein Feld geleert hat, erfährt die Tastatur auf drei Wegen: als neue Cursorstelle
+  (`onUpdateSelection`), als Neustart des Felds (`onStartInput` mit `restarting = true`: `setText("")` und
+  das Compose-Textfeld mit `value`) oder erst bei der Rückkehr, wenn die App vorher den Fokus wegnimmt.
+  Ein Neustart kann auch das nächste Feld eines Formulars sein, deshalb zählt er nur bei `isChatField`.
+  Keine Antwort der App (`null`) heißt nie "leer", und eine Markierung ist Text.
 - Meldungen zeigt die Tastatur nur über `showMessage`: über der untersten Tastenreihe, Berührungen
   gehen durch, und bei geschlossener Tastatur wartet die Meldung bis zu 3 Minuten. Ein Toast käme ab
   Android 13 nicht an, denn das System unterdrückt ihn bei Apps ohne Benachrichtigungsrecht, die nicht

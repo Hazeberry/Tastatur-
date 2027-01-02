@@ -53,6 +53,9 @@ internal class FakeEditor(initial: String) {
     /** Davor zeigt die App der Tastatur nichts, etwa nur den aktuellen Absatz eines Dokuments. */
     var visibleFrom = 0
 
+    /** false: Die App ist beschäftigt und antwortet auf keine Frage nach dem Text. */
+    var answers = true
+
     /** false: Die App liefert gar keinen Auszug. */
     var extractsText = true
     var extractedTextOverride: ExtractedText? = null
@@ -70,7 +73,7 @@ internal class FakeEditor(initial: String) {
     val connection: InputConnection = Proxy.newProxyInstance(
         InputConnection::class.java.classLoader, arrayOf(InputConnection::class.java)
     ) { _, m, a ->
-        when (m.name) {
+        when (m.name.takeIf { answers || !it.startsWith("get") }) {
             "commitText" -> edit {
                 val s = (a[0] as CharSequence).toString()
                 text.replace(start, end, s); start += s.length; end = start
