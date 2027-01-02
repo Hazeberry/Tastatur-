@@ -141,6 +141,160 @@ class KeyboardViewTest {
         assertEquals("", field.text.toString())
     }
 
+    // ------------------------------------------------------------------ Nachrichten zählen
+
+    /** Das Feld einer Chat-App. Alle Felder einer Compose-App und alle einer Webseite haben dieselbe Nummer. */
+    private val message get() = chat.apply { fieldId = 7; inputType = inputType or InputType.TYPE_TEXT_FLAG_MULTI_LINE }
+
+    /** Ein Chat mit Signatur alle zehn Nachrichten. Gibt zurück, wie viele schon zählen. */
+    private fun openChat(): () -> Int {
+        FileBridge.clear()
+        val store = SignatureStore(context)
+        store.signature = "ZIEL"
+        store.messageInterval = 10
+        open()
+        switchTo(message)
+        return { 10 - store.messagesUntilDue()!! }
+    }
+
+    /** Die App leert das Feld und meldet das nur als neue Cursorstelle. */
+    private fun clearedByApp() {
+        val (start, end) = editor.start to editor.end
+        editor.clear()
+        keyboard.onUpdateSelection(start, end, 0, 0, -1, -1)
+    }
+
+    private fun select(start: Int, end: Int) {
+        val (oldStart, oldEnd) = editor.start to editor.end
+        editor.start = start; editor.end = end
+        keyboard.onUpdateSelection(oldStart, oldEnd, start, end, -1, -1)
+    }
+
+    /** "Alles markieren" lässt vor und hinter der Markierung nichts übrig. Das sah aus wie ein leeres Feld. */
+    @Test
+    fun selectingEverythingIsNotSending() {
+        val sent = openChat()
+        type("hallo")
+        repeat(2) { select(0, 5); select(5, 5) }
+        assertEquals(0, sent())
+        select(0, 5)
+        keyboard.onStartInput(message, true)
+        assertEquals("Auch wenn das Feld neu anfängt", 0, sent())
+        clearedByApp()
+        assertEquals(1, sent())
+    }
+
+    /** So melden es setText("") und das übliche Textfeld von Compose: Das Feld fängt neu an, auch verdeckt. */
+    @Test
+    fun fieldThatStartsAgainEmptyWasSent() {
+        val sent = openChat()
+        for (round in 1..3) {
+            type("ok")
+            editor.clear()
+            keyboard.onStartInput(message, true)
+            assertEquals(round, sent())
+            keyboard.onUpdateSelection(2, 2, 0, 0, -1, -1)
+            assertEquals("Einmal je Nachricht", round, sent())
+        }
+        type("ok")
+        keyboard.onStartInput(message, true)
+        assertEquals("Noch da, also nicht gesendet", 3, sent())
+    }
+
+    /** Manche Apps schließen erst die Tastatur und leeren das Feld danach. Zu sehen ist es erst bei der Rückkehr. */
+    @Test
+    fun clearedAfterLeavingCountsOnReturn() {
+        val sent = openChat()
+        type("ok")
+        val list = EditorInfo().apply { packageName = "com.example.chat" } // kein Textfeld
+        keyboard.connect(FakeEditor("").connection, list)
+        keyboard.onStartInput(list, false)
+        assertEquals(0, sent())
+        switchTo(message)
+        assertEquals(1, sent())
+    }
+
+    /** Ein Formular im Browser: Das nächste leere Feld ist keine gesendete Nachricht. */
+    @Test
+    fun nextFieldOfAFormIsNotSending() {
+        val sent = openChat()
+        fun line(action: Int) = message.apply { inputType = InputType.TYPE_CLASS_TEXT; imeOptions = action }
+        fun typeAndLeave(field: EditorInfo, next: EditorInfo) {
+            switchTo(field)
+            type("ada")
+            switchTo(next)
+        }
+        typeAndLeave(line(EditorInfo.IME_ACTION_NEXT), line(EditorInfo.IME_ACTION_NEXT))
+        typeAndLeave(line(EditorInfo.IME_ACTION_NEXT), message)
+        assertEquals(0, sent())
+        switchTo(line(EditorInfo.IME_ACTION_NEXT))
+        typeAndLeave(line(EditorInfo.IME_ACTION_SEND), line(EditorInfo.IME_ACTION_SEND))
+        assertEquals("Einzeilig, aber mit Senden-Taste", 1, sent())
+    }
+
+    @Test
+    fun deletingByHandIsNotSending() {
+        val sent = openChat()
+        type("ok")
+        repeat(2) {
+            tap("⌫")
+            keyboard.onUpdateSelection(editor.start + 1, editor.start + 1, editor.start, editor.start, -1, -1)
+        }
+        keyboard.onStartInput(message, true)
+        assertEquals(0, sent())
+    }
+
+    /** Antwortet die App nicht rechtzeitig, weiß die Tastatur nicht, ob das Feld leer ist. */
+    @Test
+    fun noAnswerIsNotAnEmptyField() {
+        val sent = openChat()
+        type("hallo")
+        SignatureStore(context).pending = true
+        editor.answers = false
+        keyboard.onUpdateSelection(5, 5, 5, 5, -1, -1)
+        keyboard.onStartInput(message, true)
+        type("x")
+        editor.answers = true
+        assertEquals("Keine Signatur mitten im Text", "hallox", editor.toString())
+        assertEquals(0, sent())
+        clearedByApp()
+        assertEquals(1, sent())
+        type("x")
+        assertEquals("ZIEL\n\nx", editor.toString())
+    }
+
+    /** Das Terminal von Termux ist für die Tastatur immer leer. Eine Signatur wäre dort ein Befehl. */
+    @Test
+    fun terminalGetsNoSignature() {
+        val sent = openChat()
+        SignatureStore(context).pending = true
+        // Die zweite Art gilt mit "enforce-char-based-input" in termux.properties.
+        val charByChar = InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        for (type in listOf(InputType.TYPE_NULL, charByChar, InputType.TYPE_CLASS_NUMBER)) {
+            val terminal = EditorInfo().apply { packageName = TermuxLogic.PACKAGE; inputType = type }
+            switchTo(terminal)
+            keyboard.onChar("1")
+            assertEquals("1", editor.toString())
+            editor.clear()
+            keyboard.onStartInput(terminal, true)
+        }
+        assertEquals(0, sent())
+    }
+
+    /** Gibt eine App nur "mehrzeilig" an und vergisst "Text", ist es trotzdem ein Nachrichtenfeld. */
+    @Test
+    fun fieldWithoutClassIsAMessageField() {
+        val sent = openChat()
+        val field = message.apply { inputType = InputType.TYPE_TEXT_FLAG_MULTI_LINE }
+        switchTo(field)
+        type("ok")
+        clearedByApp()
+        assertEquals(1, sent())
+        SignatureStore(context).pending = true
+        type("x")
+        assertEquals("ZIEL\n\nx", editor.toString())
+    }
+
     // ------------------------------------------------------------------ FORGE
 
     /** Tippt man Code, zählen andere Tasten, und eine Signatur hätte dort nichts zu suchen. */

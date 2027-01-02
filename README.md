@@ -332,8 +332,9 @@ geöffnet worden sein, sonst stellt Android keine Broadcasts zu.
 
 - **Die Nachrichtenzählung ist eine Näherung.** Die Tastatur sieht den Senden-Button der App
   nicht. Eine Nachricht zählt, wenn ein gefülltes Eingabefeld leer wird (und du es nicht selbst
-  mit der Löschtaste geleert hast). Das passt zu den üblichen Chat-Apps, kann aber bei
-  Ausschneiden des ganzen Textes falsch zählen. Teste es einmal pro App.
+  mit der Löschtaste geleert hast). Das passt zu den üblichen Chat-Apps. Falsch zählt sie, wenn du
+  den ganzen Text ausschneidest oder einen Entwurf stehen lässt und in derselben App einen anderen,
+  leeren Chat öffnest. Teste es einmal pro App.
 - Was die Datei-Taste nicht kann, steht oben unter "Dateien", was für Code gilt, unter "FORGE".
 - Wortvorschläge, Swipe-Eingabe und Sprachen außer Deutsch (QWERTZ) gibt es nicht.
 - Die gebaute APK ist eine Debug-APK (mit Debug-Schlüssel signiert). Zum Verteilen über einen

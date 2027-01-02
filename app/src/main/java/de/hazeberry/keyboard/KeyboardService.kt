@@ -78,6 +78,9 @@ class KeyboardService : InputMethodService() {
         /** So lange wartet eine Meldung auf die nächste sichtbare Tastatur. Danach versteht sie niemand mehr. */
         private const val MESSAGE_WAIT_MS = 3 * 60 * 1000L
 
+        /** Manche Apps geben für ihr Textfeld nur die Art an (etwa mehrzeilig) und vergessen die Klasse. */
+        private const val NO_CLASS = 0
+
         /** So lange muss man ⇧ oder eine Taste mit Langdruck halten. */
         private const val LONG_PRESS_MS = 450L
 
@@ -114,8 +117,8 @@ class KeyboardService : InputMethodService() {
     private var waitingMessage: String? = null
     private var waitingSince = 0L
 
-    /** Hatte das Eingabefeld zuletzt Text? Der Wechsel auf "leer" gilt als gesendete Nachricht. */
-    private var fieldHadText = false
+    /** Das Feld, in dem zuletzt eine Nachricht stand. Ist es wieder leer, wurde sie gesendet. */
+    private var filledField: String? = null
 
     // ------------------------------------------------------------------ Termux-Zustand
     private val termux: TermuxRunner by lazy { testTermux ?: TermuxClient(this) }
@@ -549,10 +552,18 @@ class KeyboardService : InputMethodService() {
 
     // ------------------------------------------------------------------ Eingabe
 
-    private fun isFieldEmpty(): Boolean {
-        val ic = currentInputConnection ?: return true
-        return ic.getTextBeforeCursor(1, 0).isNullOrEmpty() &&
-            ic.getTextAfterCursor(1, 0).isNullOrEmpty()
+    /** Steht vor und hinter dem Cursor nichts? Null: Die App hat nicht rechtzeitig geantwortet. */
+    private fun nothingAround(): Boolean? {
+        val ic = currentInputConnection ?: return null
+        val before = ic.getTextBeforeCursor(1, 0) ?: return null
+        val after = ic.getTextAfterCursor(1, 0) ?: return null
+        return before.isEmpty() && after.isEmpty()
+    }
+
+    /** Ist das Feld leer? Auch eine Markierung ist Text. Null: Die App hat nicht rechtzeitig geantwortet. */
+    private fun isFieldEmpty(): Boolean? {
+        val nothing = nothingAround()
+        return if (nothing == true) currentInputConnection?.getSelectedText(0).isNullOrEmpty() else nothing
     }
 
     /** Passwortfelder werden nie gezählt und nie mit einer Signatur versehen. */
@@ -560,7 +571,7 @@ class KeyboardService : InputMethodService() {
         val t = currentInputEditorInfo?.inputType ?: return false
         val variation = t and InputType.TYPE_MASK_VARIATION
         return when (t and InputType.TYPE_MASK_CLASS) {
-            InputType.TYPE_CLASS_TEXT ->
+            NO_CLASS, InputType.TYPE_CLASS_TEXT ->
                 variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
                     variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
                     variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
@@ -575,20 +586,28 @@ class KeyboardService : InputMethodService() {
         return info.packageName == packageName && info.privateImeOptions == ForgeActivity.FIELD
     }
 
-    /** Kann hier eine Nachricht stehen? Nur dort zählt die Signatur, nicht im Code und nie bei Passwörtern. */
-    private fun isMessageField(): Boolean = !isSensitiveField() && !inForge()
+    /**
+     * Kann hier eine Nachricht stehen? Nur dort zählt die Signatur, also nicht im Code und nie bei
+     * Passwörtern. Auch nicht in Feldern für Zahlen und im Terminal (TYPE_NULL): Dort wäre sie ein Befehl.
+     */
+    private fun isMessageField(): Boolean {
+        val type = currentInputEditorInfo?.inputType ?: InputType.TYPE_NULL
+        val cls = type and InputType.TYPE_MASK_CLASS
+        val text = type != InputType.TYPE_NULL && (cls == InputType.TYPE_CLASS_TEXT || cls == NO_CLASS)
+        return text && !isSensitiveField() && !inForge()
+    }
 
     /** Setzt Text ein. Ist das Feld leer und die Signatur fällig, kommt sie davor. */
     private fun insertText(text: String) {
         val ic = currentInputConnection ?: return
-        if (isMessageField() && isFieldEmpty()) {
+        if (isMessageField() && nothingAround() == true) {
             store.takeDueSignature()?.let {
                 ic.commitText(it + "\n\n", 1)
                 refreshStatus()
             }
         }
         ic.commitText(text, 1)
-        fieldHadText = true
+        trackMessage(hasText = true)
     }
 
     /** Vom Nutzer getippt. Nur das zählt für Kürzel. */
@@ -632,8 +651,7 @@ class KeyboardService : InputMethodService() {
             ic.commitText("", 1)
         }
         typedBuffer.setLength((typedBuffer.length - count.coerceAtLeast(1)).coerceAtLeast(0))
-        // Selbst leer gelöscht zählt nicht als gesendete Nachricht.
-        fieldHadText = !isFieldEmpty()
+        trackMessage()
         updateAutoCap()
     }
 
@@ -669,7 +687,7 @@ class KeyboardService : InputMethodService() {
         val ic = currentInputConnection ?: return
         if (store.signature.isBlank() || isSensitiveField()) return
         ic.commitText(store.signature, 1)
-        fieldHadText = true
+        trackMessage()
         store.reset()
         refreshStatus()
     }
@@ -975,7 +993,7 @@ class KeyboardService : InputMethodService() {
         // Das Eingesetzte hat niemand getippt, es darf also kein Kürzel auslösen.
         typedBuffer.setLength(0)
         typedBuffer.append(typedOn)
-        fieldHadText = !isFieldEmpty()
+        trackMessage()
         if (typedOn.isEmpty()) updateAutoCap() // Mitten im Tippen nicht, sonst ginge ein ⇧ verloren.
         if (action && target.original.isNotEmpty() && text.trimEnd() == target.original.trimEnd()) {
             showMessage(NO_VISIBLE_CHANGE) // Nur Leerraum am Ende ist weggefallen oder dazugekommen.
@@ -1052,7 +1070,6 @@ class KeyboardService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         if (wantedBar() != bar) setInputView(onCreateInputView())
-        fieldHadText = !isFieldEmpty()
         if (!restarting) {
             val cls = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
             page = if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE) {
@@ -1073,13 +1090,10 @@ class KeyboardService : InputMethodService() {
         // onStartInputView zählt nicht mit, denn das kommt auch beim bloßen Wieder-Einblenden.
         inputSession++
         typedBuffer.setLength(0)
+        trackMessage(byApp = isChatField(attribute))
         insertPendingFile(attribute)
     }
 
-    /**
-     * Die Tastatur sieht den Senden-Button der App nicht. Als Näherung gilt:
-     * Das Feld war gefüllt und ist jetzt leer, also wurde die Nachricht abgeschickt.
-     */
     override fun onUpdateSelection(
         oldSelStart: Int,
         oldSelEnd: Int,
@@ -1093,11 +1107,34 @@ class KeyboardService : InputMethodService() {
         )
         // Markiert oder Cursor deutlich zurückgesetzt: getippte Folge gilt nicht mehr für Kürzel.
         if (newSelStart != newSelEnd || oldSelStart - newSelStart > 2) typedBuffer.setLength(0)
-        val empty = isFieldEmpty()
-        if (isMessageField() && empty && fieldHadText) {
-            store.registerMessageSent()
-            refreshStatus()
-        }
-        fieldHadText = !empty
+        trackMessage(byApp = true, hasText = newSelStart != newSelEnd)
     }
+
+    /**
+     * Die Tastatur sieht den Senden-Knopf der App nicht. Als Näherung gilt: Im Feld stand eine Nachricht, und
+     * die App hat es geleert ([byApp]), also wurde sie abgeschickt. Was die Tastatur selbst leert, zählt nicht.
+     */
+    private fun trackMessage(byApp: Boolean = false, hasText: Boolean = false) {
+        val info = currentInputEditorInfo?.takeIf { isMessageField() } ?: return
+        val empty = if (hasText) false else isFieldEmpty() ?: return
+        // In Compose-Apps und im Browser haben alle Felder dieselbe Nummer. Die Art der Eingabe trennt sie grob.
+        val field = "${info.packageName}/${info.fieldId}/${info.inputType}"
+        if (!empty) {
+            filledField = field
+        } else if (filledField == field) {
+            filledField = null
+            if (byApp) {
+                store.registerMessageSent()
+                refreshStatus()
+            }
+        }
+    }
+
+    /**
+     * Sieht das Feld nach einem Chat aus: mehrzeilig oder mit "Senden" auf der Eingabetaste? Meldet Android ein
+     * leeres Feld neu, ist es nur dann geleert worden. In einem Formular ist es einfach das nächste Feld.
+     */
+    private fun isChatField(info: EditorInfo?): Boolean = info != null &&
+        (info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0 ||
+            info.imeOptions and EditorInfo.IME_MASK_ACTION == EditorInfo.IME_ACTION_SEND)
 }
