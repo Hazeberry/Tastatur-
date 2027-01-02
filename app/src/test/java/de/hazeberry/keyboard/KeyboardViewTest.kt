@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.TextView
 import org.junit.After
@@ -23,9 +24,15 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowInputMethodManager
 import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter
+import java.lang.reflect.Proxy
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 
 /** Die offene Tastatur mit echten Berührungen: Umschalttaste, Symbolseiten, Meldungen. */
 @RunWith(RobolectricTestRunner::class)
@@ -120,6 +127,88 @@ class KeyboardViewTest {
 
     /** Tippt auf der Buchstabenseite, samt Leertaste und Punkt. */
     private fun type(s: String) = s.forEach { tap(if (it == ' ') "␣" else it.toString()) }
+
+    // ------------------------------------------------------------------ Andere Tastatur (🌐)
+
+    /** Zählt, wie oft Android seine Liste der Tastaturen zeigen sollte. */
+    @Implements(InputMethodManager::class)
+    class PickerShadow : ShadowInputMethodManager() {
+        companion object {
+            var shown = 0
+        }
+
+        @Implementation
+        fun showInputMethodPicker() {
+            shown++
+        }
+    }
+
+    /** Was die Tastatur beim System beantragt hat, um zu wechseln. Erlaubt wird nur, was in [granted] steht. */
+    private val requests = ArrayList<String>()
+    private var granted = emptySet<String>()
+
+    private fun connectSystem() {
+        val type = Class.forName("com.android.internal.inputmethod.IInputMethodPrivilegedOperations")
+        val system = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, m, a ->
+            if (m.name.startsWith("switchTo")) {
+                requests += m.name
+                @Suppress("UNCHECKED_CAST")
+                (a.last() as CompletableFuture<Any>).complete(m.name in granted)
+            }
+            null
+        }
+        val operations = ReflectionHelpers.getField<Any>(keyboard, "mPrivOps")
+        ReflectionHelpers.callInstanceMethod<Any>(operations, "set", ClassParameter(type, system))
+        PickerShadow.shown = 0
+    }
+
+    @Test
+    @Config(shadows = [PickerShadow::class])
+    fun globeSwitchesToThePreviousKeyboard() {
+        open()
+        connectSystem()
+        val previous = "switchToPreviousInputMethod"
+        val next = "switchToNextInputMethod"
+
+        granted = setOf(previous, next)
+        tap("🌐")
+        assertEquals(listOf(previous) to 0, requests to PickerShadow.shown)
+
+        // Frisch eingerichtet gibt es noch keine vorige.
+        requests.clear()
+        granted = setOf(next)
+        tap("🌐")
+        assertEquals(listOf(previous, next) to 0, requests to PickerShadow.shown)
+
+        requests.clear()
+        granted = emptySet()
+        tap("🌐")
+        assertEquals(listOf(previous, next) to 1, requests to PickerShadow.shown)
+
+        // Android 8 kennt den direkten Wechsel noch nicht.
+        requests.clear()
+        val sdk = Build.VERSION.SDK_INT
+        try {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", Build.VERSION_CODES.O_MR1)
+            tap("🌐")
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", sdk)
+        }
+        assertEquals(emptyList<String>() to 2, requests to PickerShadow.shown)
+    }
+
+    @Test
+    @Config(shadows = [PickerShadow::class])
+    fun holdingGlobeShowsAllKeyboards() {
+        open()
+        connectSystem()
+        granted = setOf("switchToPreviousInputMethod", "switchToNextInputMethod")
+        press("🌐")
+        idle(600)
+        assertEquals("Schon beim Halten", 1, PickerShadow.shown)
+        release("🌐")
+        assertEquals(emptyList<String>() to 1, requests to PickerShadow.shown)
+    }
 
     // ------------------------------------------------------------------ Löschtaste
 

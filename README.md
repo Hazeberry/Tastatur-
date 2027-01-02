@@ -53,8 +53,9 @@ Lokal geht es mit Android Studio (Ordner öffnen) oder mit `gradle assembleDebug
 2. **Hazeberry Keyboard** öffnen. Dort **Tastatur aktivieren** und danach **Tastatur auswählen**.
 3. Signatur eintragen (Button "Beispiel einfügen" zeigt ein Beispiel für eine GitHub Action),
    Intervall festlegen, **Speichern**.
-4. In der KI-App tippen. Über das Symbol 🌐 in der Tastatur wechselst du zurück zu deiner
-   normalen Tastatur.
+4. In der KI-App tippen. Ein Tipp auf 🌐 wechselt zurück zu deiner vorigen Tastatur, langes
+   Drücken zeigt alle zur Auswahl. Wieder hierher kommst du über das kleine Tastatur-Symbol ganz
+   unten am Bildschirmrand, das Android beim Tippen zeigt.
 
 ## Dateien (📁)
 

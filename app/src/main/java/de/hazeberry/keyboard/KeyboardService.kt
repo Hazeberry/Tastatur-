@@ -232,7 +232,8 @@ class KeyboardService : InputMethodService() {
         if (bar.forge) row.addView(smallKey("</>", width) { openForge() })
         row.addView(smallKey("📁", width) { openFilePicker() })
         row.addView(smallKey("Sig", width) { insertSignatureManually() })
-        row.addView(smallKey("🌐", width) { showKeyboardPicker() })
+        // Tippen: zurück zur vorigen Tastatur. Lange drücken: Liste aller Tastaturen.
+        row.addView(smallKey("🌐", width, onLongPress = { showKeyboardPicker() }) { switchKeyboard() })
         return row
     }
 
@@ -757,6 +758,13 @@ class KeyboardService : InputMethodService() {
                 showMessage("Die App hat ${if (rejected == 1) "den Anhang" else "$rejected Anhänge"} nicht angenommen.")
             }
         }
+    }
+
+    /** Zurück zur vorigen Tastatur, sonst zur nächsten. Gibt es keine andere, hilft nur noch Androids Liste. */
+    private fun switchKeyboard() {
+        val switched = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            (switchToPreviousInputMethod() || switchToNextInputMethod(false))
+        if (!switched) showKeyboardPicker()
     }
 
     private fun showKeyboardPicker() {
